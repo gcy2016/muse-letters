@@ -1,0 +1,5 @@
+# Overlay for the DAC unit (CANYANG): PCM5102A line-out -> Harman Kardon AUX.
+# Fresh build: idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.harman" build
+# Or copy the existing sdkconfig, append the two lines below, and rebuild.
+CONFIG_VOICE_SPK_OUT_DAC=y
+CONFIG_VOICE_SPK_VOLUME_PCT=100

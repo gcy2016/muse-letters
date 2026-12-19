@@ -1,0 +1,240 @@
+menu "ESP32 base firmware"
+
+    menu "Wi-Fi access point"
+
+        config RELAY_AP_SSID
+            string "AP SSID"
+            default "ESP32-Voice"
+            help
+                Name of the hotspot created by the board for first-time
+                provisioning.
+
+        config RELAY_AP_PASSWORD
+            string "AP password (8-63 chars, WPA2)"
+            default "CHANGE_ME_AP_PASSWORD"
+            help
+                WPA2-PSK passphrase. Values shorter than 8 characters make the
+                driver fall back to an open network, which is logged as a
+                warning. Change this before deploying the board.
+
+        config RELAY_AP_CHANNEL
+            int "AP channel (1-13)"
+            range 1 13
+            default 1
+
+        config RELAY_AP_MAX_STA
+            int "Maximum associated stations"
+            range 1 8
+            default 4
+
+    endmenu
+
+    menu "Base limits"
+
+        config RELAY_MAX_LINE_LEN
+            int "Maximum cloud message length"
+            range 64 1024
+            default 256
+            help
+                Longest accepted cloud message, without the terminator.
+                Longer messages are dropped and counted.
+
+    endmenu
+
+    menu "Extras"
+
+        config RELAY_STATUS_LED_GPIO
+            int "Status LED GPIO (-1 = disabled)"
+            default -1
+            help
+                Simple on/off LED: solid when the cloud link is up, blinking
+                at 1 Hz otherwise. Set to the GPIO of a plain LED; do not
+                point this at a WS2812 data pin, the bit-banging protocol is
+                not implemented here.
+
+        config RELAY_ENABLE_STA_PROVISIONING
+            bool "Enable the AP provisioning page + POST /api/wifi"
+            default y
+            help
+                The setup page at https://192.168.4.1/ gets a Wi-Fi form and
+                POST /api/wifi stores the network list, cloud token, and voice
+                gateway settings in NVS. No reboot is required.
+
+    endmenu
+
+    menu "Cloud relay"
+
+        config RELAY_CLOUD_HOST
+            string "Relay server host (IP or DNS name)"
+            default "RELAY_HOST_PLACEHOLDER"
+            help
+                Host name in the server certificate.
+
+        config RELAY_CLOUD_PORT
+            int "Relay server WSS port"
+            range 1 65535
+            default 443
+
+        config RELAY_CLOUD_PATH
+            string "Relay server WebSocket path"
+            default "/box"
+
+    endmenu
+
+endmenu
+
+menu "Voice terminal (headless)"
+
+    menu "Audio I2S pins"
+
+        config VOICE_MIC_I2S_WS_GPIO
+            int "INMP441 WS (LRCLK) GPIO"
+            default 4
+
+        config VOICE_MIC_I2S_SCK_GPIO
+            int "INMP441 SCK (BCLK) GPIO"
+            default 5
+
+        config VOICE_MIC_I2S_SD_GPIO
+            int "INMP441 SD (DOUT) GPIO"
+            default 6
+
+        config VOICE_MIC_GAIN_SHIFT
+            int "INMP441 right-shift from 32-bit slot to 16-bit PCM (11-16, smaller=louder)"
+            range 10 16
+            default 14
+            help
+                INMP441 outputs 24-bit left-justified audio in a 32-bit I2S slot.
+                Right-shifting by 16 gives unity 16-bit; 14 gives +12 dB digital
+                gain (good starting point for desktop far-field speech).
+
+        choice VOICE_SPK_OUTPUT
+            prompt "Speaker output target"
+            default VOICE_SPK_OUT_AMP
+            help
+                AMP drives a MAX98357A class-D amplifier + bare speaker.
+                DAC outputs line level from a PCM5102A DAC into a powered
+                speaker's AUX input (e.g. Harman Kardon). Both targets use
+                the same I2S pins and framing; bench-verified 2026-12-02
+                that 16 kHz mono, 24 kHz mono and 16 kHz stereo all play
+                correctly through the PCM5102A in PLL mode (SCK to GND).
+
+        config VOICE_SPK_OUT_AMP
+            bool "MAX98357A amplifier + speaker"
+
+        config VOICE_SPK_OUT_DAC
+            bool "PCM5102A DAC line-out (AUX)"
+
+        endchoice
+
+        config VOICE_SPK_I2S_DIN_GPIO
+            int "Speaker/DAC DIN (DOUT) GPIO"
+            default 7
+
+        config VOICE_SPK_I2S_BCLK_GPIO
+            int "Speaker/DAC BCLK GPIO"
+            default 15
+
+        config VOICE_SPK_I2S_LRC_GPIO
+            int "Speaker/DAC LRC (WS) GPIO"
+            default 16
+
+        config VOICE_SPK_VOLUME_PCT
+            int "Speaker software volume (10-100%)"
+            range 10 100
+            default 100 if VOICE_SPK_OUT_DAC
+            default 75
+
+    endmenu
+
+    menu "Wake word & VAD"
+
+        config VOICE_WAKE_PINYIN
+            string "Custom wake word pinyin (MultiNet CN, space-separated, no tone)"
+            default "ni hao lu lu"
+            help
+                Target wake word "你好噜噜" in ESP-SR MultiNet6/7 Chinese pinyin format.
+
+        config VOICE_WAKE_THRESHOLD_PCT
+            int "MultiNet detection threshold (10-95%, lower=more sensitive)"
+            range 10 95
+            default 35
+
+        config VOICE_VAD_SILENCE_MS
+            int "Silence duration after speech to finish recording (ms)"
+            range 400 3000
+            default 1200
+
+        config VOICE_LISTEN_NO_SPEECH_MS
+            int "Timeout if no speech starts after wake (ms)"
+            range 2000 15000
+            default 6000
+
+        config VOICE_FOLLOWUP_WINDOW_MS
+            int "No-wake follow-up window after a successful answer (ms, 0=off)"
+            range 0 30000
+            default 5000
+
+        config VOICE_MAX_RECORD_MS
+            int "Maximum single-turn recording duration (ms)"
+            range 3000 20000
+            default 15000
+
+    endmenu
+
+    menu "Voice gateway"
+
+        config VOICE_GATEWAY_BASE_URL
+            string "Default voice gateway base URL (no trailing slash)"
+            default "http://192.168.31.32:5055"
+            help
+                Can be overridden at runtime via the AP provisioning page (NVS).
+
+        config VOICE_GATEWAY_DEFAULT_TOKEN
+            string "Default X-Voice-Token (leave empty in repo; set via AP setup page)"
+            default ""
+            help
+                Leave empty when committing code. Provision the real token via the
+                AP setup page (stored in NVS only, never logged).
+
+        config VOICE_GATEWAY_TIMEOUT_MS
+            int "HTTP timeout for /ask (ms, >=185000 to cover Muse relay)"
+            range 15000 210000
+            default 190000
+
+    endmenu
+
+    menu "Wake-on-LAN (WoL)"
+
+        config WOL_DEFAULT_MAC
+            string "Default WoL target MAC address"
+            default "CC-28-AA-79-1F-AC"
+            help
+                Factory default target MAC for Wake-on-LAN magic packets.
+                Can be overridden at runtime via the AP provisioning page (NVS).
+
+        config VOICE_WOL_ENABLE
+            bool "Enable local MultiNet voice command for WoL"
+            default y
+            help
+                Registers local Chinese command phrases in MultiNet7 CN so
+                saying "打开台式机" / "唤醒台式机" sends the WoL magic packet
+                locally without waiting for the cloud voice gateway.
+
+        config VOICE_WOL_PINYIN
+            string "Primary local WoL command pinyin (MultiNet CN)"
+            depends on VOICE_WOL_ENABLE
+            default "da kai tai shi ji"
+            help
+                Primary local command phrase ("打开台式机") in MultiNet CN pinyin.
+
+        config VOICE_WOL_PINYIN_ALT
+            string "Secondary local WoL command pinyin (optional, leave empty to disable)"
+            depends on VOICE_WOL_ENABLE
+            default "huan xing tai shi ji"
+            help
+                Optional secondary local command phrase ("唤醒台式机") in MultiNet CN pinyin.
+
+    endmenu
+
+endmenu

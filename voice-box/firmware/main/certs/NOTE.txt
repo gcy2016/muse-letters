@@ -1,0 +1,18 @@
+TLS and signing material embedded in the firmware.
+
+1) servercert.pem / privkey.pem -- self-signed TLS certificate for the relay
+   box's own AP (192.168.4.1). Throwaway local credential, not a real identity;
+   browsers must trust it once before wss:// to the box works.
+
+2) relay-ca.pem -- CANLink Relay CA (legacy). It anchored the direct-8443
+   deployment; the box now reaches the relay through the server's public
+   443 (nginx) and verifies its Let's Encrypt IP certificate with the
+   ESP-IDF public CA bundle instead. Kept in the tree for the local
+   8443 endpoint, no longer referenced by the firmware.
+
+3) ota-sign.pub.pem -- ECDSA P-256 public key for signed OTA images. The
+   matching private key lives only on the relay server and is never committed.
+   Trailer format is documented in docs/protocol.md section 9.
+
+Regenerate the AP certificate freely. To rotate the relay CA or OTA key, update
+the server, rebuild the firmware and flash it once over UART.

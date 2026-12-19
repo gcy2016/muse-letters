@@ -1,0 +1,46 @@
+# 语音盒子 voice-box
+
+ESP32-S3 语音终端 + 游戏本语音网关。**规矩（2026-12-19 噜噜小兵定）：代码类东西只放这里、以后只在 GitHub 上改；非代码类（bin、模型、证书、四工程原始包）存 file-storage 私有仓草稿 Release。**
+
+## 架构（输入到输出）
+1. 输入：INMP441 麦克风（I2S WS=GPIO4 SCK=GPIO5 SD=GPIO6）→ ESP32-S3-DevKitC-1 N16R8
+2. 固件 `firmware/`：ESP-SR AFE（NS+VAD）+ MultiNet7 中文唤醒词「你好小噜」(ni hao xiao lu, 阈值 28) → VAD 判说完 → 录音发网关
+3. 网关 `gateway/gateway.py`（游戏本 192.168.31.32:5055，计划任务 VoiceGateway 自启）：
+   - STT 两段式本地模型：在线 Paraformer 流式半成品 + SenseVoice int8 定稿（sherpa-onnx）
+   - 大脑 DeepSeek 官方 API `deepseek-chat`，工具分流：直答 / Tavily 联网搜（天气 Open-Meteo）/ 转交小miu（AI_Corp 中继帖）
+   - TTS 微软 edge-tts `zh-CN-XiaoxiaoNeural` 流式分句合成
+   - 计时器纯本地逻辑
+4. 输出：MP3 流回盒子 → I2S DIN=GPIO7 BCLK=GPIO15 LRC=GPIO16 → MAX98357A 功放小喇叭，或 PCM5102 DAC 进哈曼 AUX
+5. 放歌：腾讯云函数 music-fetcher（咪咕渠道）短链直拉，代码不在本仓，位置见 file-storage 清单说明
+6. 显示：ST7796U 320x480 SPI 屏 + FT6336U 触摸，驱动 `firmware/main/screen.c`（CS=10 RESET=8 DC=9 MOSI=11 SCK=12 BL=17；触摸 SCL=21 SDA=18 INT=14 RST=13），状态界面 ready/listening/thinking/speaking/follow-up
+
+## 关键模块
+- `voice_app.c` 状态机：唤醒/录音/连续对话（答完 5 秒免唤醒窗口、600ms 人声门槛、800ms 播放冷却、空回复不重开窗口）、播放预攒 4096B/500ms + cur_seq 同句续片
+- `gw_watch.c` 每 60 秒探活网关 /health，失败发魔术包唤醒游戏本（限速 2 分钟，仅网关为私网 IP 时）
+- `http_extra.c` 明文 HTTP 80：GET /api/status、POST /api/reboot（HTTPS 443 原有 /api/status、/api/wifi、/api/update、/play）
+- `ota_update.c` 签名 OTA 双分区回滚；`wifi_ap.c` 配网；`wol.c` 魔术包；`music_player.c` 放歌
+
+## 构建
+ESP-IDF v5.3.x，目标 esp32s3：
+```
+. $IDF_PATH/export.sh
+cd firmware && idf.py set-target esp32s3 && idf.py build
+```
+版本号在 `sdkconfig.defaults` 与 `sdkconfig` 两处 `CONFIG_APP_PROJECT_VER`，改版两处一起改（set-target 会用 defaults 重生成）。
+
+## 密钥注入（本仓不存任何密钥）
+- `firmware/main/certs/privkey.pem` 已剔除：盒子 HTTPS 自签私钥，构建前放回（原件在 file-storage 草稿包）；`servercert.pem/relay-ca.pem/ota-sign.pub.pem` 为公钥/证书保留
+- 中继服务器地址已打码为 `RELAY_HOST_PLACEHOLDER`（Kconfig/sdkconfig），构建前换回真实地址
+- AP 默认密码已打码为 `CHANGE_ME_AP_PASSWORD`，构建前改
+- 语音令牌、盒子令牌走 NVS 配网页注入，不进代码
+- 网关密钥走游戏本本地文件：`deepseek.env`（DEEPSEEK_API_KEY）、`tavily.key`、`token.txt`、`relay.json`，均不进仓
+
+## 版本史
+- 1.3.12 完整源码底子（fw-screen-src，含屏幕驱动，编译通过未刷机）
+- 1.3.13/1.3.14 播放预攒 4096B/500ms；1.3.15 cur_seq 同句续片不断流
+- 1.3.17 连续对话 followup_round；1.3.18 窗口 15s→5s；1.3.19 计时器推送 RAM 修复
+- 1.3.20 网关迁新加坡；1.3.21 网关迁游戏本 192.168.31.32:5055
+- 1.3.22 连续对话自激循环修正（空回复不重开、600ms 门槛、800ms 冷却）
+- 1.3.23 gw_watch 探活唤醒游戏本（现行盒子版本；main 源码已丢，仅剩对象文件）
+- 1.3.24 明文 HTTP80（拼对象构建，OTA 启动失败已回滚，勿重推）
+- 1.3.25 以 1.3.12+屏幕驱动为底重建：补齐 1.3.14/15/17/18/22/23 增量 + HTTP80 正式模块 + 屏幕状态界面，完整源码重编。**未刷机验证，等噜噜小兵确认再推。**
