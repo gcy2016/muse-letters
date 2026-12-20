@@ -86,8 +86,8 @@
   - `mic-dual/mic-dual-size.png`：双麦模块尺寸图，板 38×24mm，两麦间距约 31.6mm，孔距 32mm。
   - `esp32-s3/esp32s3-size.png`、`esp32s3-pinout.png`：ESP32-S3 开发板尺寸图与引脚图。
   - `screen-3.5/screen-3.5-size.png`、`MSP3526-size.pdf`、`MSP3526-3D.zip`：3.5 寸屏尺寸图（PCB 55.5×98mm，孔距 49.5×92mm，排针 13×2.54=33.02mm，焊接排针总高 14.28mm）、官方尺寸 PDF 与 3D STEP 包。
-  - `screen-3.5/screen-2.8-size.png`、`screen-3.2-size.png`：同系列 2.8 寸（PCB 50×86mm）、3.2 寸（PCB 55.04×90.5mm）尺寸图，备选参考。
-  - 尚缺：观颜蓝牙 M188 尺寸图（客服发过图、尺寸 42×25×11mm，未存文件）、PCM5102 尺寸图（只有详情标注 31×17mm）。
+  - `pcm5102/pcm5102-size.jpg`：PCM5102 尺寸图 32×17mm（芯创详情尺寸图标 31×17mm，参数表 32×17mm）。
+  - 尚缺：观颜蓝牙 M188 尺寸图文件（图文详情产品参数图有，42×25×11mm，未能存成文件）。
 
 ### 技术参数索引
 
