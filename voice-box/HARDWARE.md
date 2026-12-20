@@ -46,6 +46,15 @@
 - 须留麦克风收音孔、蓝牙模块孔/按键孔
 - 不要引出尾巴
 
+## 硬件资料索引
+
+硬件文档统一放在私有仓库 [file-storage 的草稿 Release「voice-box 硬件资料库」](https://github.com/gcy2016/file-storage/releases/tag/untagged-e04b9fd7cad266e54960)（标签 `voice-box-hardware-docs`，Release ID `489680575`）。附件按 `voice-box-类别-型号-来源-YYYYMMDD.zip` 命名。
+
+### 麦克风方案 1 · SurferAI 双麦 AEC 模块
+
+- [附件下载（GitHub API，需鉴权）](https://api.github.com/repos/gcy2016/file-storage/releases/assets/908904434) · `voice-box-mic-es7210-es8311-ns4150b-surferai-20261220.zip`，解压后打开 `index.html`。
+- [卖家飞书原文](https://my.feishu.cn/docx/XOjdd9H8boCpjKxyR5McI8YvnRh)及配套资料涵盖模块尺寸、接口定义、ESP32-S3 接线表、ES7210 / ES8311 / NS4150B / WMM7027ATHD1 规格书、驱动与编译说明、录音和 AEC 打断例程、小智 AI 源码与固件、演示视频及 I²C 排障。
+
 ## 配套（非盒子本体）
 - 网关：游戏本常开，语音网关 http://192.168.31.32:5055
 - 放歌走腾讯云函数 music-fetcher / 小米网易云蓝牙连哈曼
