@@ -107,7 +107,8 @@
   - `esp32-s3_datasheet_cn.pdf`：ESP32-S3 数据手册中文版
   - `esp32s3-size.png`、`esp32s3-pinout.png`：尺寸图与引脚图（另见尺寸图索引）
 - `voice-box-dimensions-20261220.zip`：尺寸图合集，见上方尺寸图索引。
-- 尚缺技术参数文件：PCM5102（只有百度网盘 pcm5102.pdf 芯片手册，未入仓）、观颜蓝牙 M188（只有产品参数尺寸图，在尺寸图合集里）、屏详细资料见 LCD wiki：http://www.lcdwiki.com/zh/3.5inch_IPS_SPI_Module_ST7796 （谁写代码谁自己查）。
+- `voice-box-pcm5102-datasheet-20261220.zip`：PCM5102 芯片手册（卖家资料包 rar，内含 pcm5102.pdf）。
+- 尚缺技术参数文件：观颜蓝牙 M188（只有产品参数尺寸图，在尺寸图合集里）、屏详细资料见 LCD wiki：http://www.lcdwiki.com/zh/3.5inch_IPS_SPI_Module_ST7796 （谁写代码谁自己查）。
 
 ### 外壳模型与打印索引
 
