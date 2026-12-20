@@ -91,8 +91,22 @@
 
 ### 技术参数索引
 
-- `voice-box-mic-es7210-es8311-ns4150b-surferai-20261220.zip`：双麦方案1资料，解压后打开 `index.html`。含接口定义、ESP32-S3 接线表、ES7210 / ES8311 / NS4150B / WMM7027ATHD1 规格书、驱动与编译说明、录音和 AEC 打断例程、小智 AI 源码与固件、演示视频及 I²C 排障。
-- `voice-box-mainboard-esp32s3-devkit-20261220.zip`：ESP32-S3 开发板原理图、数据手册中文版（尺寸/引脚图另见尺寸图索引）。
+- `voice-box-mic-es7210-es8311-ns4150b-surferai-20261220.zip`：双麦方案1资料，解压后打开 `index.html`（卖家文档总览，含接口定义、ESP32-S3 接线表、驱动与编译说明、录音和 AEC 打断例程、I²C 排障）。包内文件：
+  - `ES7210-C365743.pdf`：ES7210 规格书
+  - `ES8311 PB-2024v16.pdf`：ES8311 规格书
+  - `NS4150B_中文规格书.PDF`：NS4150B 规格书
+  - `MIC-WMM7027ATHD1.pdf`：麦克风 WMM7027ATHD1 规格书
+  - `esp32-es7210-es8311-C.zip`：ESP32 驱动例程源码
+  - `esp32-es7210-es8311-v1.bin`、`Surfer-S3-2M-1.54V2.bin`：卖家固件
+  - `xiaozhi-esp32-S3-ES7210.zip`：小智 AI 源码
+  - `模块-8针蓝板模块.zip`：8 针蓝板模块资料
+  - 资源配置图、尺寸图（另见尺寸图索引）、演示视频 2 个、文档配图若干
+- `voice-box-mainboard-esp32s3-devkit-20261220.zip`：ESP32-S3 开发板资料。包内文件：
+  - `esp32s3-devboard-schematic.pdf`：开发板原理图
+  - `esp32-s3_datasheet_cn.pdf`：ESP32-S3 数据手册中文版
+  - `esp32s3-size.png`、`esp32s3-pinout.png`：尺寸图与引脚图（另见尺寸图索引）
+- `voice-box-dimensions-20261220.zip`：尺寸图合集，见上方尺寸图索引。
+- 尚缺技术参数文件：PCM5102（只有百度网盘 pcm5102.pdf 芯片手册，未入仓）、观颜蓝牙 M188、3.5 寸屏 MSP3526（资料包/WIKI 已问客服待回复；尺寸 PDF 与 3D 包在尺寸图合集里）。
 
 ## 配套（非盒子本体）
 - 网关：游戏本常开，语音网关 http://192.168.31.32:5055
