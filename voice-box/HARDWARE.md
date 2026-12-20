@@ -67,7 +67,7 @@
 - 电容触摸 FT6336U，排针已焊好
 - 驱动已集成进 1.3.25，五状态界面：待机/聆听/思考/说话/追问窗口
 - 接线（杜邦线免焊，约 12 根）：VCC→5V、GND→GND、CS→GPIO10、RESET→GPIO8、DC→GPIO9、SDI→GPIO11、SCK→GPIO12、背光→GPIO17、SDO 不接；触摸 T_SCL→GPIO21、T_SDA→GPIO18、T_INT→GPIO14、T_RST→GPIO13
-- 尺寸（详情）：模块外形 55.5×98.0×12.98mm（含排针）；液晶外形 55.5×84.96×2.5mm；有效显示区 48.96×73.44mm；资料包/WIKI 链接已问客服待回复
+- 尺寸（详情）：模块外形 55.5×98.0×14.28mm（含排针，带电容触摸 MSP3526；12.98 为不带触摸 MSP3525）；液晶外形 55.5×84.96×2.5mm；有效显示区 48.96×73.44mm；资料包/WIKI 链接已问客服待回复
 - 显示内容是上层逻辑，驱动 screen.c 只管画像素；改内容不用动驱动
 
 ### 5. 外壳：3D 打印（未设计）
@@ -78,17 +78,21 @@
 
 ## 硬件资料索引
 
-硬件文档统一放在私有仓库 `gcy2016/file-storage` 的草稿 Release「voice-box 硬件资料库」（标签 `voice-box-hardware-docs`，Release ID `489680575`）。附件按 `voice-box-类别-型号-来源-YYYYMMDD.zip` 命名。
+硬件文件类统一放在私有仓库 `gcy2016/file-storage` 的草稿 Release「voice-box 硬件资料库」（标签 `voice-box-hardware-docs`，Release ID `489680575`）。附件按 `voice-box-类别-型号-来源-YYYYMMDD.zip` 命名。索引分两类：尺寸图索引、技术参数索引。
 
-### 麦克风方案 1 · SurferAI 双麦 AEC 模块
+### 尺寸图索引
 
-- `voice-box-mic-es7210-es8311-ns4150b-surferai-20261220.zip`，解压后打开 `index.html`。
-- 归档文档及配套资料涵盖模块尺寸、接口定义、ESP32-S3 接线表、ES7210 / ES8311 / NS4150B / WMM7027ATHD1 规格书、驱动与编译说明、录音和 AEC 打断例程、小智 AI 源码与固件、演示视频及 I²C 排障。
+- `voice-box-dimensions-20261220.zip`：从现有资料拆出的尺寸图合集，按硬件分子文件夹。
+  - `mic-dual/mic-dual-size.png`：双麦模块尺寸图，板 38×24mm，两麦间距约 31.6mm，孔距 32mm。
+  - `esp32-s3/esp32s3-size.png`、`esp32s3-pinout.png`：ESP32-S3 开发板尺寸图与引脚图。
+  - `screen-3.5/screen-3.5-size.png`、`MSP3526-size.pdf`、`MSP3526-3D.zip`：3.5 寸屏尺寸图（PCB 55.5×98mm，孔距 49.5×92mm，排针 13×2.54=33.02mm，焊接排针总高 14.28mm）、官方尺寸 PDF 与 3D STEP 包。
+  - `screen-3.5/screen-2.8-size.png`、`screen-3.2-size.png`：同系列 2.8 寸（PCB 50×86mm）、3.2 寸（PCB 55.04×90.5mm）尺寸图，备选参考。
+  - 尚缺：观颜蓝牙 M188 尺寸图（客服发过图、尺寸 42×25×11mm，未存文件）、PCM5102 尺寸图（只有详情标注 31×17mm）。
 
-### 主控 · ESP32-S3 开发板
+### 技术参数索引
 
-- `voice-box-mainboard-esp32s3-devkit-20261220.zip`。
-- 含开发板尺寸图（esp32s3-size.png）、引脚图（esp32s3-pinout.png）、开发板原理图（esp32s3-devboard-schematic.pdf）、ESP32-S3 数据手册中文版（esp32-s3_datasheet_cn.pdf）。
+- `voice-box-mic-es7210-es8311-ns4150b-surferai-20261220.zip`：双麦方案1资料，解压后打开 `index.html`。含接口定义、ESP32-S3 接线表、ES7210 / ES8311 / NS4150B / WMM7027ATHD1 规格书、驱动与编译说明、录音和 AEC 打断例程、小智 AI 源码与固件、演示视频及 I²C 排障。
+- `voice-box-mainboard-esp32s3-devkit-20261220.zip`：ESP32-S3 开发板原理图、数据手册中文版（尺寸/引脚图另见尺寸图索引）。
 
 ## 配套（非盒子本体）
 - 网关：游戏本常开，语音网关 http://192.168.31.32:5055
