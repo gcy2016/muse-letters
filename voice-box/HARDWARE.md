@@ -87,7 +87,7 @@
   - `esp32-s3/esp32s3-size.png`、`esp32s3-pinout.png`：ESP32-S3 开发板尺寸图与引脚图。
   - `screen-3.5/screen-3.5-size.png`、`MSP3526-size.pdf`、`MSP3526-3D.zip`：3.5 寸屏尺寸图（PCB 55.5×98mm，孔距 49.5×92mm，排针 13×2.54=33.02mm，焊接排针总高 14.28mm）、官方尺寸 PDF 与 3D STEP 包。
   - `pcm5102/pcm5102-size.jpg`：PCM5102 尺寸图 32×17mm（芯创详情尺寸图标 31×17mm，参数表 32×17mm）。
-  - 尚缺：观颜蓝牙 M188 尺寸图文件（图文详情产品参数图有，42×25×11mm，未能存成文件）。
+  - `bluetooth-guanyan/bluetooth-size.png`：观颜 M188 产品参数尺寸图 42×25×11mm。
 
 ### 技术参数索引
 
