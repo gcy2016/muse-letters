@@ -1,19 +1,28 @@
-// I2S audio HAL for INMP441 (I2S0 RX) and MAX98357A (I2S1 TX).
+// I2S/I2C audio HAL for ES7210 dual-mic (or legacy INMP441) on I2S0 RX
+// and PCM5102A DAC / MAX98357A amp on I2S1 TX.
 #include "audio_hal.h"
 
 #include <math.h>
 #include <string.h>
 
+#include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "audio_hal";
 
 static i2s_chan_handle_t s_rx_chan;
 static i2s_chan_handle_t s_tx_chan;
+static SemaphoreHandle_t s_spk_mutex;
+#if CONFIG_VOICE_MIC_ES7210
+static i2c_master_bus_handle_t s_mic_i2c_bus;
+static i2c_master_dev_handle_t s_es7210_dev;
+#endif
 static uint32_t s_spk_rate = 16000;
 static uint8_t s_spk_channels = 1;
 static bool s_tx_enabled;
@@ -21,6 +30,150 @@ static audio_diag_t s_diag = {
     .mic_init_err = ESP_ERR_INVALID_STATE,
     .spk_init_err = ESP_ERR_INVALID_STATE,
 };
+
+#if CONFIG_VOICE_MIC_ES7210
+// ES7210 register addresses (Everest Semiconductor ES7210 datasheet / Espressif esp_codec_dev).
+#define ES7210_REG00_RESET         0x00
+#define ES7210_REG01_CLOCK_OFF     0x01
+#define ES7210_REG02_MAINCLK       0x02
+#define ES7210_REG06_POWER_DOWN    0x06
+#define ES7210_REG07_OSR           0x07
+#define ES7210_REG08_MODE_CONFIG   0x08
+#define ES7210_REG09_TIME_CTRL0    0x09
+#define ES7210_REG0A_TIME_CTRL1    0x0A
+#define ES7210_REG11_SDP_IF1       0x11
+#define ES7210_REG12_SDP_IF2       0x12
+#define ES7210_REG14_ADC34_MUTE    0x14
+#define ES7210_REG15_ADC12_MUTE    0x15
+#define ES7210_REG20_ADC34_HPF2    0x20
+#define ES7210_REG21_ADC34_HPF1    0x21
+#define ES7210_REG22_ADC12_HPF1    0x22
+#define ES7210_REG23_ADC12_HPF2    0x23
+#define ES7210_REG40_ANALOG        0x40
+#define ES7210_REG41_MIC12_BIAS    0x41
+#define ES7210_REG42_MIC34_BIAS    0x42
+#define ES7210_REG43_MIC1_GAIN     0x43
+#define ES7210_REG44_MIC2_GAIN     0x44
+#define ES7210_REG45_MIC3_GAIN     0x45
+#define ES7210_REG46_MIC4_GAIN     0x46
+#define ES7210_REG47_MIC1_POWER    0x47
+#define ES7210_REG48_MIC2_POWER    0x48
+#define ES7210_REG49_MIC3_POWER    0x49
+#define ES7210_REG4A_MIC4_POWER    0x4A
+#define ES7210_REG4B_MIC12_POWER   0x4B
+#define ES7210_REG4C_MIC34_POWER   0x4C
+
+static uint8_t es7210_gain_code_from_db(int db) {
+  if (db <= 0) return 0x00;
+  if (db < 33) return (uint8_t)(db / 3);  // 0..30 dB in 3 dB steps (0x00..0x0A)
+  if (db < 34) return 0x0B;               // 33 dB
+  if (db < 36) return 0x0C;               // 34.5 dB
+  if (db < 37) return 0x0D;               // 36 dB
+  return 0x0E;                            // 37.5 dB
+}
+
+static esp_err_t es7210_write_reg(uint8_t reg, uint8_t val) {
+  uint8_t buf[2] = {reg, val};
+  return i2c_master_transmit(s_es7210_dev, buf, sizeof(buf), 100);
+}
+
+static esp_err_t es7210_read_reg(uint8_t reg, uint8_t *out) {
+  return i2c_master_transmit_receive(s_es7210_dev, &reg, 1, out, 1, 100);
+}
+
+static esp_err_t es7210_update_bits(uint8_t reg, uint8_t mask, uint8_t val) {
+  uint8_t cur = 0;
+  esp_err_t err = es7210_read_reg(reg, &cur);
+  if (err != ESP_OK) return err;
+  uint8_t next = (uint8_t)((cur & (~mask)) | (val & mask));
+  return es7210_write_reg(reg, next);
+}
+
+static esp_err_t es7210_init_codec(void) {
+  // Dedicated I2C_NUM_1 (100 kHz) isolated from touchscreen I2C_NUM_0.
+  i2c_master_bus_config_t bus_cfg = {
+      .i2c_port = I2C_NUM_1,
+      .sda_io_num = CONFIG_VOICE_MIC_I2C_SDA_GPIO,
+      .scl_io_num = CONFIG_VOICE_MIC_I2C_SCL_GPIO,
+      .clk_source = I2C_CLK_SRC_DEFAULT,
+      .glitch_ignore_cnt = 7,
+      .flags = {.enable_internal_pullup = true},
+  };
+  ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_mic_i2c_bus), TAG,
+                      "es7210 i2c1 bus init");
+
+  i2c_device_config_t dev_cfg = {
+      .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+      .device_address = CONFIG_VOICE_MIC_ES7210_I2C_ADDR,
+      .scl_speed_hz = 100000,
+  };
+  ESP_RETURN_ON_ERROR(
+      i2c_master_bus_add_device(s_mic_i2c_bus, &dev_cfg, &s_es7210_dev), TAG,
+      "es7210 i2c1 add dev");
+
+  const uint8_t gain = es7210_gain_code_from_db(CONFIG_VOICE_MIC_ES7210_GAIN_DB);
+  esp_err_t err = ESP_OK;
+
+  // Soft reset and baseline clock/HPF setup (matching Espressif es7210.c).
+  err |= es7210_write_reg(ES7210_REG00_RESET, 0xFF);
+  vTaskDelay(pdMS_TO_TICKS(10));
+  err |= es7210_write_reg(ES7210_REG00_RESET, 0x41);
+  err |= es7210_write_reg(ES7210_REG01_CLOCK_OFF, 0x3F);
+  err |= es7210_write_reg(ES7210_REG09_TIME_CTRL0, 0x30);
+  err |= es7210_write_reg(ES7210_REG0A_TIME_CTRL1, 0x30);
+  err |= es7210_write_reg(ES7210_REG23_ADC12_HPF2, 0x2A);
+  err |= es7210_write_reg(ES7210_REG22_ADC12_HPF1, 0x0A);
+  err |= es7210_write_reg(ES7210_REG20_ADC34_HPF2, 0x0A);
+  err |= es7210_write_reg(ES7210_REG21_ADC34_HPF1, 0x2A);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "ES7210 I2C1 NACK at addr 0x%02x (SDA=%d SCL=%d); check <=5cm wiring",
+             CONFIG_VOICE_MIC_ES7210_I2C_ADDR, CONFIG_VOICE_MIC_I2C_SDA_GPIO,
+             CONFIG_VOICE_MIC_I2C_SCL_GPIO);
+    return ESP_FAIL;
+  }
+
+  // Slave mode (ESP32 provides MCLK=4.096MHz, BCLK, WS), 16-bit standard Philips I2S (2ch: MIC1+MIC2).
+  err |= es7210_update_bits(ES7210_REG08_MODE_CONFIG, 0x01, 0x00);
+  err |= es7210_write_reg(ES7210_REG40_ANALOG, 0x43);
+  err |= es7210_write_reg(ES7210_REG41_MIC12_BIAS, 0x70);  // 2.87V bias
+  err |= es7210_write_reg(ES7210_REG42_MIC34_BIAS, 0x70);
+  err |= es7210_write_reg(ES7210_REG07_OSR, 0x20);
+  err |= es7210_write_reg(ES7210_REG02_MAINCLK, 0xC1);     // 16kHz @ 256*Fs MCLK
+  err |= es7210_write_reg(ES7210_REG11_SDP_IF1, 0x60);     // 16-bit, standard I2S
+  err |= es7210_write_reg(ES7210_REG12_SDP_IF2, 0x00);     // 2-ch stereo (MIC1=L, MIC2=R)
+
+  // Power up MIC1 + MIC2 only (MIC3/MIC4 kept off to save power and reduce noise).
+  err |= es7210_write_reg(ES7210_REG06_POWER_DOWN, 0x00);
+  err |= es7210_write_reg(ES7210_REG47_MIC1_POWER, 0x08);
+  err |= es7210_write_reg(ES7210_REG48_MIC2_POWER, 0x08);
+  err |= es7210_write_reg(ES7210_REG49_MIC3_POWER, 0xFF);
+  err |= es7210_write_reg(ES7210_REG4A_MIC4_POWER, 0xFF);
+  err |= es7210_write_reg(ES7210_REG4B_MIC12_POWER, 0x00);
+  err |= es7210_write_reg(ES7210_REG4C_MIC34_POWER, 0xFF);
+  err |= es7210_write_reg(ES7210_REG43_MIC1_GAIN, (uint8_t)(0x10 | (gain & 0x0F)));
+  err |= es7210_write_reg(ES7210_REG44_MIC2_GAIN, (uint8_t)(0x10 | (gain & 0x0F)));
+  err |= es7210_write_reg(ES7210_REG45_MIC3_GAIN, 0x00);
+  err |= es7210_write_reg(ES7210_REG46_MIC4_GAIN, 0x00);
+
+  // Enable MCLK + ADC12 + I2S clocks, unmute, start state machine.
+  err |= es7210_update_bits(ES7210_REG01_CLOCK_OFF, 0x0B, 0x00);
+  err |= es7210_write_reg(ES7210_REG40_ANALOG, 0x43);
+  err |= es7210_update_bits(ES7210_REG14_ADC34_MUTE, 0x03, 0x00);
+  err |= es7210_update_bits(ES7210_REG15_ADC12_MUTE, 0x03, 0x00);
+  err |= es7210_write_reg(ES7210_REG00_RESET, 0x71);
+  err |= es7210_write_reg(ES7210_REG00_RESET, 0x41);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "ES7210 register configuration failed");
+    return ESP_FAIL;
+  }
+
+  ESP_LOGI(TAG,
+           "ES7210 dual-mic ready (I2C1 SDA=%d SCL=%d addr=0x%02x, gain=%ddB)",
+           CONFIG_VOICE_MIC_I2C_SDA_GPIO, CONFIG_VOICE_MIC_I2C_SCL_GPIO,
+           CONFIG_VOICE_MIC_ES7210_I2C_ADDR, CONFIG_VOICE_MIC_ES7210_GAIN_DB);
+  return ESP_OK;
+}
+#endif  // CONFIG_VOICE_MIC_ES7210
 
 static esp_err_t init_mic_i2s(void) {
   i2s_chan_config_t chan_cfg =
@@ -30,8 +183,44 @@ static esp_err_t init_mic_i2s(void) {
   ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, NULL, &s_rx_chan), TAG,
                       "new rx chan");
 
-  // INMP441 outputs 24-bit left-justified in a 32-bit slot; L/R tied to GND
-  // selects the left channel.
+#if CONFIG_VOICE_MIC_ES7210
+  // Start I2S0 clocks (MCLK=4.096MHz, BCLK, WS) first so ES7210 locks cleanly.
+  i2s_std_config_t std_cfg = {
+      .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_MIC_SAMPLE_RATE),
+      .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                      I2S_SLOT_MODE_STEREO),
+      .gpio_cfg =
+          {
+              .mclk = (CONFIG_VOICE_MIC_I2S_MCLK_GPIO >= 0)
+                          ? CONFIG_VOICE_MIC_I2S_MCLK_GPIO
+                          : I2S_GPIO_UNUSED,
+              .bclk = CONFIG_VOICE_MIC_I2S_SCK_GPIO,
+              .ws = CONFIG_VOICE_MIC_I2S_WS_GPIO,
+              .dout = I2S_GPIO_UNUSED,
+              .din = CONFIG_VOICE_MIC_I2S_SD_GPIO,
+              .invert_flags =
+                  {
+                      .mclk_inv = false,
+                      .bclk_inv = false,
+                      .ws_inv = false,
+                  },
+          },
+  };
+  std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+  std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
+
+  ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx_chan, &std_cfg), TAG,
+                      "init rx std (es7210)");
+  ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx_chan), TAG, "enable rx");
+  ESP_RETURN_ON_ERROR(es7210_init_codec(), TAG, "es7210 codec init");
+  ESP_LOGI(TAG,
+           "ES7210 I2S0 RX ready: MCLK=%d BCLK=%d WS=%d DIN=%d (16kHz 2-mic)",
+           CONFIG_VOICE_MIC_I2S_MCLK_GPIO, CONFIG_VOICE_MIC_I2S_SCK_GPIO,
+           CONFIG_VOICE_MIC_I2S_WS_GPIO, CONFIG_VOICE_MIC_I2S_SD_GPIO);
+  return ESP_OK;
+#else
+  // Legacy INMP441 outputs 24-bit left-justified in a 32-bit slot; L/R tied to
+  // GND selects the left channel.
   i2s_std_config_t std_cfg = {
       .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_MIC_SAMPLE_RATE),
       .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT,
@@ -60,9 +249,13 @@ static esp_err_t init_mic_i2s(void) {
            CONFIG_VOICE_MIC_I2S_WS_GPIO, CONFIG_VOICE_MIC_I2S_SCK_GPIO,
            CONFIG_VOICE_MIC_I2S_SD_GPIO);
   return ESP_OK;
+#endif
 }
 
 static esp_err_t init_spk_i2s(void) {
+  if (s_spk_mutex == NULL) {
+    s_spk_mutex = xSemaphoreCreateMutex();
+  }
   i2s_chan_config_t chan_cfg =
       I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
   chan_cfg.dma_desc_num = 6;
@@ -146,9 +339,41 @@ esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
   if (s_rx_chan == NULL || dst == NULL || max_samples == 0) {
     return ESP_ERR_INVALID_ARG;
   }
-  static int32_t raw_buf[512];
   size_t want = max_samples > 512 ? 512 : max_samples;
   size_t bytes_read = 0;
+
+#if CONFIG_VOICE_MIC_ES7210
+  // Stereo 16-bit frames: [MIC1, MIC2] per sample; coherent sum gives +3 dB SNR.
+  static int16_t stereo_buf[512 * 2];
+  esp_err_t err = i2s_channel_read(s_rx_chan, stereo_buf,
+                                   want * 2 * sizeof(int16_t), &bytes_read,
+                                   timeout_ms);
+  if (err != ESP_OK) {
+    s_diag.mic_err_cnt++;
+    s_diag.mic_last_err = err;
+    if (out_samples) *out_samples = 0;
+    return err;
+  }
+  s_diag.mic_ok_cnt++;
+  size_t count = bytes_read / (2 * sizeof(int16_t));
+  int32_t peak = 0;
+  for (size_t i = 0; i < count; i++) {
+    int32_t m1 = stereo_buf[i * 2];
+    int32_t m2 = stereo_buf[i * 2 + 1];
+    int32_t v = (m1 + m2) / 2;
+    if (raw_dst != NULL) {
+      raw_dst[i] =
+          (int32_t)(((uint32_t)(uint16_t)m1 << 16) | (uint32_t)(uint16_t)m2);
+    }
+    int32_t av = v < 0 ? -v : v;
+    if (av > peak) peak = av;
+    dst[i] = (int16_t)v;
+  }
+  s_diag.mic_peak_abs = peak;
+  if (out_samples) *out_samples = count;
+  return ESP_OK;
+#else
+  static int32_t raw_buf[512];
   esp_err_t err = i2s_channel_read(s_rx_chan, raw_buf, want * sizeof(int32_t),
                                    &bytes_read, timeout_ms);
   if (err != ESP_OK) {
@@ -175,6 +400,7 @@ esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
   s_diag.mic_peak_abs = peak;
   if (out_samples) *out_samples = count;
   return ESP_OK;
+#endif
 }
 
 esp_err_t audio_hal_mic_read(int16_t *dst, size_t max_samples,
@@ -182,43 +408,74 @@ esp_err_t audio_hal_mic_read(int16_t *dst, size_t max_samples,
   return audio_hal_mic_read_ex(dst, NULL, max_samples, out_samples, timeout_ms);
 }
 
+static void spk_lock(void) {
+  if (s_spk_mutex != NULL) xSemaphoreTake(s_spk_mutex, portMAX_DELAY);
+}
+
+static void spk_unlock(void) {
+  if (s_spk_mutex != NULL) xSemaphoreGive(s_spk_mutex);
+}
+
 esp_err_t audio_hal_spk_set_format(uint32_t sample_rate, uint8_t channels) {
   if (s_tx_chan == NULL || sample_rate < 8000 || sample_rate > 48000 ||
       (channels != 1 && channels != 2)) {
     return ESP_ERR_INVALID_ARG;
   }
+  spk_lock();
   if (sample_rate == s_spk_rate && channels == s_spk_channels) {
+    spk_unlock();
     return ESP_OK;
   }
+  esp_err_t err = ESP_OK;
   if (s_tx_enabled) {
-    ESP_RETURN_ON_ERROR(i2s_channel_disable(s_tx_chan), TAG, "disable tx");
+    err = i2s_channel_disable(s_tx_chan);
+    if (err != ESP_OK) {
+      spk_unlock();
+      return err;
+    }
     s_tx_enabled = false;
   }
 
   i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
-  ESP_RETURN_ON_ERROR(i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg), TAG,
-                      "reconfig tx clk");
-
-  i2s_std_slot_config_t slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
-      I2S_DATA_BIT_WIDTH_16BIT,
-      channels == 2 ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO);
-  slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
-  ESP_RETURN_ON_ERROR(i2s_channel_reconfig_std_slot(s_tx_chan, &slot_cfg), TAG,
-                      "reconfig tx slot");
-
-  ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx_chan), TAG, "re-enable tx");
-  s_tx_enabled = true;
-  s_spk_rate = sample_rate;
-  s_spk_channels = channels;
-  ESP_LOGI(TAG, "speaker format -> %lu Hz, %u ch", (unsigned long)sample_rate,
-           (unsigned)channels);
-  return ESP_OK;
+  err = i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg);
+  if (err == ESP_OK) {
+    i2s_std_slot_config_t slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+        I2S_DATA_BIT_WIDTH_16BIT,
+        channels == 2 ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO);
+    slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
+    err = i2s_channel_reconfig_std_slot(s_tx_chan, &slot_cfg);
+  }
+  if (err == ESP_OK) {
+    err = i2s_channel_enable(s_tx_chan);
+  }
+  if (err == ESP_OK) {
+    s_tx_enabled = true;
+    s_spk_rate = sample_rate;
+    s_spk_channels = channels;
+    ESP_LOGI(TAG, "speaker format -> %lu Hz, %u ch", (unsigned long)sample_rate,
+             (unsigned)channels);
+  } else {
+    // Attempt to re-enable channel so speaker does not stay stuck disabled.
+    if (!s_tx_enabled && i2s_channel_enable(s_tx_chan) == ESP_OK) {
+      s_tx_enabled = true;
+    }
+    ESP_LOGE(TAG, "speaker reconfig failed (%lu Hz %u ch): %s",
+             (unsigned long)sample_rate, (unsigned)channels,
+             esp_err_to_name(err));
+  }
+  spk_unlock();
+  return err;
 }
 
 esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
                               uint32_t timeout_ms) {
   if (s_tx_chan == NULL || pcm == NULL || sample_count == 0) {
     return ESP_ERR_INVALID_ARG;
+  }
+  spk_lock();
+  if (!s_tx_enabled) {
+    spk_unlock();
+    return ESP_ERR_INVALID_STATE;
   }
   int16_t scaled[512];
   size_t pos = 0;
@@ -238,22 +495,30 @@ esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
     if (err != ESP_OK) {
       s_diag.spk_err_cnt++;
       s_diag.spk_last_err = err;
+      spk_unlock();
       return err;
     }
     s_diag.spk_ok_cnt++;
     pos += chunk;
   }
+  spk_unlock();
   return ESP_OK;
 }
 
 void audio_hal_spk_flush_silence(void) {
   if (s_tx_chan == NULL) return;
+  spk_lock();
+  if (!s_tx_enabled) {
+    spk_unlock();
+    return;
+  }
   int16_t zeros[256];
   memset(zeros, 0, sizeof(zeros));
   for (int i = 0; i < 4; i++) {
     size_t written = 0;
     i2s_channel_write(s_tx_chan, zeros, sizeof(zeros), &written, 100);
   }
+  spk_unlock();
 }
 
 static void play_tone(float freq_hz, int duration_ms, float amp) {

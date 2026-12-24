@@ -3,7 +3,7 @@
 ESP32-S3 语音终端 + 游戏本语音网关。**规矩（2026-12-19 噜噜小兵定）：代码类东西只放这里、以后只在 GitHub 上改；非代码类（bin、模型、证书、四工程原始包）存 file-storage 私有仓草稿 Release。**
 
 ## 架构（输入到输出）
-1. 输入：INMP441 麦克风（I2S WS=GPIO4 SCK=GPIO5 SD=GPIO6）→ ESP32-S3-DevKitC-1 N16R8
+1. 输入：ES7210+ES8311+NS4150B 双麦模块（P06 定版：I2C1 SDA=GPIO1 SCL=GPIO2，I2S0 MCLK=GPIO42 BCLK=GPIO41 WS=GPIO40 DIN=GPIO39，预留 DOUT=GPIO38；Kconfig 保留旧单麦 INMP441 兼容选项）→ ESP32-S3-N16R8
 2. 固件 `firmware/`：ESP-SR AFE（NS+VAD）+ MultiNet7 中文唤醒词「你好小噜」(ni hao xiao lu, 阈值 28) → VAD 判说完 → 录音发网关
 3. 网关 `gateway/gateway.py`（游戏本 192.168.31.32:5055，计划任务 VoiceGateway 自启）：
    - STT 两段式本地模型：在线 Paraformer 流式半成品 + SenseVoice int8 定稿（sherpa-onnx）
@@ -12,7 +12,7 @@ ESP32-S3 语音终端 + 游戏本语音网关。**规矩（2026-12-19 噜噜小�
    - 计时器纯本地逻辑
 4. 输出：MP3 流回盒子 → I2S DIN=GPIO7 BCLK=GPIO15 LRC=GPIO16 → MAX98357A 功放小喇叭，或 PCM5102 DAC 进哈曼 AUX
 5. 放歌：腾讯云函数 music-fetcher（咪咕渠道）短链直拉，代码不在本仓，位置见 file-storage 清单说明
-6. 显示：ST7796U 320x480 SPI 屏 + FT6336U 触摸，驱动 `firmware/main/screen.c`（CS=10 RESET=8 DC=9 MOSI=11 SCK=12 BL=17；触摸 SCL=21 SDA=18 INT=14 RST=13），状态界面 ready/listening/thinking/speaking/follow-up
+6. 显示：MSP3526 3.5 寸 IPS（ST7796U 480x320 横屏 SPI + FT6336U I2C0 触摸），驱动 `firmware/main/screen.c`（CS=10 RESET=8 DC=9 MOSI=11 SCK=12 BL=17；触摸 SCL=21 SDA=18 INT=14 RST=13），状态界面 ready/listening/thinking/speaking/follow-up
 
 ## 关键模块
 - `voice_app.c` 状态机：唤醒/录音/连续对话（答完 5 秒免唤醒窗口、600ms 人声门槛、800ms 播放冷却、空回复不重开窗口）、播放预攒 4096B/500ms + cur_seq 同句续片
@@ -43,4 +43,5 @@ cd firmware && idf.py set-target esp32s3 && idf.py build
 - 1.3.22 连续对话自激循环修正（空回复不重开、600ms 门槛、800ms 冷却）
 - 1.3.23 gw_watch 探活唤醒游戏本（现行盒子版本；main 源码已丢，仅剩对象文件）
 - 1.3.24 明文 HTTP80（拼对象构建，OTA 启动失败已回滚，勿重推）
-- 1.3.25 以 1.3.12+屏幕驱动为底重建：补齐 1.3.14/15/17/18/22/23 增量 + HTTP80 正式模块 + 屏幕状态界面，完整源码重编。**未刷机验证，等噜噜小兵确认再推。**
+- 1.3.25 以 1.3.12+屏幕驱动为底重建：补齐 1.3.14/15/17/18/22/23 增量 + HTTP80 正式模块 + 屏幕状态界面，完整源码重编。
+- 1.3.26 按 DoraBox P06 定版接口定义适配 ES7210 双麦驱动（I2C1 GPIO1/2 + I2S0 GPIO42/41/40/39，默认开启 PCM5102A DAC 100% 输出），并修复 8 处固件缺陷（ST7796U 初始化命令与横屏 480×320、屏驱多核 SPI 竞态与空指针保护、HTTP80 `ctrl_port` 撞 443 端口、扬声器 I2S1 并发互斥、连续对话首 600ms 截断、`music_player` 停止期释放竞态、JSON 转义与长度夹断）。**待有 ESP-IDF 5.3.6 环境的机器（或 miu/D 老师）重编验证。**

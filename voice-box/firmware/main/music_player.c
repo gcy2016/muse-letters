@@ -459,16 +459,19 @@ static void player_task(void *arg) {
 
 cleanup_all:
   s_stop = true;  // make sure the producer exits too
-  for (int i = 0; i < 40 && !s_prod_done; i++) {
+  // Wait for producer_task to exit before freeing s_ring (covers 10s HTTP open timeout).
+  for (int i = 0; i < 300 && !s_prod_done; i++) {
     vTaskDelay(pdMS_TO_TICKS(50));
   }
   audio_hal_spk_flush_silence();
   if (inbuf) free(inbuf);
   if (out_buf) free(out_buf);
   if (dec) esp_mp3_dec_close(dec);
-  if (s_ring) {
+  if (s_ring && s_prod_done) {
     vStreamBufferDeleteWithCaps(s_ring);
     s_ring = NULL;
+  } else if (s_ring) {
+    ESP_LOGW(TAG, "producer still alive on exit; keeping ring buffer intact");
   }
   ESP_LOGI(TAG, "playback stopped");
   s_last_end_ms = esp_timer_get_time() / 1000;
@@ -483,8 +486,12 @@ esp_err_t music_play_url(const char *url) {
   }
   if (s_playing) {
     music_stop();
-    for (int i = 0; i < 60 && s_playing; i++) {
+    for (int i = 0; i < 100 && s_playing; i++) {
       vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_playing) {
+      ESP_LOGW(TAG, "previous player still stopping; refusing concurrent start");
+      return ESP_ERR_INVALID_STATE;
     }
   }
   strlcpy(s_url, url, sizeof(s_url));

@@ -386,8 +386,18 @@ static void voice_play_task(void *arg) {
         pending = grown;
         memcpy(pending + pending_len, item.mp3_data, item.mp3_len);
         pending_len += item.mp3_len;
-      } else if (mp3_player_play_buffer(item.mp3_data, item.mp3_len) == ESP_OK) {
-        turn_played_ok++;
+      } else {
+        // Flush pending first so chunks never play out of order on OOM.
+        if (pending_len > 0) {
+          if (mp3_player_play_buffer(pending, pending_len) == ESP_OK)
+            turn_played_ok++;
+          free(pending);
+          pending = NULL;
+          pending_len = 0;
+        }
+        if (mp3_player_play_buffer(item.mp3_data, item.mp3_len) == ESP_OK) {
+          turn_played_ok++;
+        }
       }
       if (pending_len >= PLAY_PREROLL_BYTES) {
         if (mp3_player_play_buffer(pending, pending_len) == ESP_OK)
@@ -509,7 +519,7 @@ static void voice_task(void *arg) {
 
   s_state = VOICE_STATE_IDLE;
   s_voice_task_running = true;
-  ESP_LOGI(TAG, "voice terminal ready; listening for \"%s\" (你好噜噜)",
+  ESP_LOGI(TAG, "voice terminal ready; listening for \"%s\" (你好小噜)",
            CONFIG_VOICE_WAKE_PINYIN);
 
   for (;;) {
@@ -622,11 +632,8 @@ static void voice_task(void *arg) {
       size_t prev_samples = rec_samples;
       if (res->vad_state == VAD_SPEECH) {
         speech_accum_ms += (int64_t)n_samples * 1000 / AUDIO_MIC_SAMPLE_RATE;
-        if (!heard_speech && followup_round &&
-            speech_accum_ms < FOLLOWUP_MIN_SPEECH_MS) {
-          continue;  // 1.3.22: ignore short noises in follow-up window
-        }
-        if (!heard_speech && res->vad_cache != NULL && res->vad_cache_size > 0) {
+        if (!heard_speech && rec_samples == 0 && res->vad_cache != NULL &&
+            res->vad_cache_size > 0) {
           size_t cache_samples = (size_t)res->vad_cache_size / sizeof(int16_t);
           if (rec_samples + cache_samples > max_rec_samples) {
             cache_samples = max_rec_samples - rec_samples;
@@ -637,11 +644,15 @@ static void voice_task(void *arg) {
             rec_samples += cache_samples;
           }
         }
-        heard_speech = true;
+        if (!followup_round || speech_accum_ms >= FOLLOWUP_MIN_SPEECH_MS) {
+          heard_speech = true;
+        }
         last_speech_ms = t;
       }
 
-      if (heard_speech) {
+      // Buffer audio during confirmed speech, or tentatively during follow-up
+      // speech gate so the opening 600 ms is never clipped once gate passes.
+      if (heard_speech || (followup_round && speech_accum_ms > 0)) {
         size_t to_copy = (size_t)n_samples;
         if (rec_samples + to_copy > max_rec_samples) {
           to_copy = max_rec_samples - rec_samples;
@@ -652,7 +663,7 @@ static void voice_task(void *arg) {
         }
       }
 
-      if (rec_samples > prev_samples) {
+      if (heard_speech && rec_samples > prev_samples) {
         voice_gateway_stt_stream_feed(rec_samples);
       }
 
@@ -674,6 +685,7 @@ static void voice_task(void *arg) {
         audio_hal_play_end_tone();
         vTaskDelay(pdMS_TO_TICKS(POST_SPEAK_COOLDOWN_MS));
         s_afe_handle->reset_buffer(s_afe_data);
+        s_afe_handle->reset_vad(s_afe_data);
         s_multinet->clean(s_mn_data);
         mn_fill = 0;
         s_feed_paused = false;

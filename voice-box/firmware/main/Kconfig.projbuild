@@ -85,58 +85,109 @@ endmenu
 
 menu "Voice terminal (headless)"
 
-    menu "Audio I2S pins"
+    menu "Audio I2S/I2C pins"
 
-        config VOICE_MIC_I2S_WS_GPIO
-            int "INMP441 WS (LRCLK) GPIO"
-            default 4
+        choice VOICE_MIC_TYPE
+            prompt "Microphone input hardware"
+            default VOICE_MIC_ES7210
+            help
+                ES7210 selects the SurferAI ES7210+ES8311+NS4150B dual silicon
+                mic module (I2C1 control + I2S0 16 kHz stereo MIC1+MIC2, P06
+                finalized pinout with <=5 cm left-header wires).
+                INMP441 selects the legacy single I2S MEMS microphone.
+
+        config VOICE_MIC_ES7210
+            bool "ES7210 dual-mic ADC module (P06 finalized)"
+
+        config VOICE_MIC_INMP441
+            bool "INMP441 single I2S mic (legacy)"
+
+        endchoice
+
+        config VOICE_MIC_I2C_SDA_GPIO
+            int "ES7210 I2C1 SDA GPIO"
+            depends on VOICE_MIC_ES7210
+            default 1
+
+        config VOICE_MIC_I2C_SCL_GPIO
+            int "ES7210 I2C1 SCL GPIO"
+            depends on VOICE_MIC_ES7210
+            default 2
+
+        config VOICE_MIC_ES7210_I2C_ADDR
+            hex "ES7210 7-bit I2C address (0x41 for 8-bit 0x82)"
+            depends on VOICE_MIC_ES7210
+            default 0x41
+
+        config VOICE_MIC_ES7210_GAIN_DB
+            int "ES7210 MIC1/MIC2 analog PGA gain in dB (0-37)"
+            depends on VOICE_MIC_ES7210
+            range 0 37
+            default 30
+
+        config VOICE_MIC_I2S_MCLK_GPIO
+            int "Mic I2S0 MCLK GPIO (-1 = unused)"
+            default 42 if VOICE_MIC_ES7210
+            default -1
 
         config VOICE_MIC_I2S_SCK_GPIO
-            int "INMP441 SCK (BCLK) GPIO"
+            int "Mic I2S0 BCLK/SCK GPIO"
+            default 41 if VOICE_MIC_ES7210
             default 5
 
+        config VOICE_MIC_I2S_WS_GPIO
+            int "Mic I2S0 WS/LRCK GPIO"
+            default 40 if VOICE_MIC_ES7210
+            default 4
+
         config VOICE_MIC_I2S_SD_GPIO
-            int "INMP441 SD (DOUT) GPIO"
+            int "Mic I2S0 DIN/SD GPIO"
+            default 39 if VOICE_MIC_ES7210
             default 6
 
+        config VOICE_MIC_I2S_DOUT_GPIO
+            int "Codec I2S0 DOUT GPIO (reserved for ES8311/AEC, -1 = unused)"
+            default 38 if VOICE_MIC_ES7210
+            default -1
+
         config VOICE_MIC_GAIN_SHIFT
-            int "INMP441 right-shift from 32-bit slot to 16-bit PCM (11-16, smaller=louder)"
+            int "INMP441 right-shift from 32-bit slot to 16-bit PCM (10-16, smaller=louder)"
             range 10 16
             default 14
             help
-                INMP441 outputs 24-bit left-justified audio in a 32-bit I2S slot.
-                Right-shifting by 16 gives unity 16-bit; 14 gives +12 dB digital
-                gain (good starting point for desktop far-field speech).
+                Used in legacy INMP441 mode (24-bit left-justified in 32-bit
+                slot). Right-shifting by 16 gives unity 16-bit; 14 gives +12 dB
+                digital gain. Ignored in ES7210 mode (which uses analog PGA gain).
 
         choice VOICE_SPK_OUTPUT
             prompt "Speaker output target"
-            default VOICE_SPK_OUT_AMP
+            default VOICE_SPK_OUT_DAC
             help
                 AMP drives a MAX98357A class-D amplifier + bare speaker.
-                DAC outputs line level from a PCM5102A DAC into a powered
-                speaker's AUX input (e.g. Harman Kardon). Both targets use
-                the same I2S pins and framing; bench-verified 2026-12-02
-                that 16 kHz mono, 24 kHz mono and 16 kHz stereo all play
-                correctly through the PCM5102A in PLL mode (SCK to GND).
+                DAC outputs line level from a PCM5102A DAC into a Bluetooth
+                transmitter or powered speaker AUX input (e.g. Harman Kardon).
+                Both targets use the same I2S1 pins and framing; bench-verified
+                2026-12-02 that 16 kHz mono, 24 kHz mono and 16 kHz stereo all
+                play correctly through the PCM5102A in PLL mode (SCK to GND).
 
         config VOICE_SPK_OUT_AMP
             bool "MAX98357A amplifier + speaker"
 
         config VOICE_SPK_OUT_DAC
-            bool "PCM5102A DAC line-out (AUX)"
+            bool "PCM5102A DAC line-out (BT TX / AUX)"
 
         endchoice
 
         config VOICE_SPK_I2S_DIN_GPIO
-            int "Speaker/DAC DIN (DOUT) GPIO"
+            int "Speaker/DAC I2S1 DIN (DOUT) GPIO"
             default 7
 
         config VOICE_SPK_I2S_BCLK_GPIO
-            int "Speaker/DAC BCLK GPIO"
+            int "Speaker/DAC I2S1 BCLK GPIO"
             default 15
 
         config VOICE_SPK_I2S_LRC_GPIO
-            int "Speaker/DAC LRC (WS) GPIO"
+            int "Speaker/DAC I2S1 LRC (WS) GPIO"
             default 16
 
         config VOICE_SPK_VOLUME_PCT
@@ -144,6 +195,60 @@ menu "Voice terminal (headless)"
             range 10 100
             default 100 if VOICE_SPK_OUT_DAC
             default 75
+
+    endmenu
+
+    menu "Display & Touch (MSP3526 ST7796U + FT6336U)"
+
+        config VOICE_LCD_CS_GPIO
+            int "LCD SPI CS GPIO"
+            default 10
+
+        config VOICE_LCD_RST_GPIO
+            int "LCD RESET GPIO"
+            default 8
+
+        config VOICE_LCD_DC_GPIO
+            int "LCD RS/DC GPIO"
+            default 9
+
+        config VOICE_LCD_MOSI_GPIO
+            int "LCD SPI SDI/MOSI GPIO"
+            default 11
+
+        config VOICE_LCD_SCK_GPIO
+            int "LCD SPI SCK GPIO"
+            default 12
+
+        config VOICE_LCD_BL_GPIO
+            int "LCD Backlight LED/BL GPIO"
+            default 17
+
+        config VOICE_LCD_SPI_MHZ
+            int "LCD SPI clock frequency in MHz (20-26 recommended for 20 cm DuPont wires)"
+            range 8 40
+            default 26
+
+        config VOICE_LCD_ROTATION
+            int "LCD rotation (0=320x480 portrait, 1=480x320 landscape P06, 2=180, 3=landscape flip)"
+            range 0 3
+            default 1
+
+        config VOICE_TOUCH_SCL_GPIO
+            int "Touch FT6336U I2C0 SCL GPIO"
+            default 21
+
+        config VOICE_TOUCH_SDA_GPIO
+            int "Touch FT6336U I2C0 SDA GPIO"
+            default 18
+
+        config VOICE_TOUCH_INT_GPIO
+            int "Touch FT6336U INT GPIO (-1 = unconnected)"
+            default 14
+
+        config VOICE_TOUCH_RST_GPIO
+            int "Touch FT6336U RST GPIO (-1 = unconnected)"
+            default 13
 
     endmenu
 

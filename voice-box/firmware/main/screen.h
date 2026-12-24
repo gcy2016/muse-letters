@@ -1,15 +1,22 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "sdkconfig.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
-// ST7796U 3.5" IPS 320x480 SPI + FT6336U I2C touch. Wiring (Dupont, no solder):
-// VCC->5V  GND->GND  CS->GPIO10  RESET->GPIO8  DC/RS->GPIO9
-// SDI(MOSI)->GPIO11  SCK->GPIO12  LED/BL->GPIO17  SDO(MISO)->not connected
-// Touch: T_SCL->GPIO21  T_SDA->GPIO18  T_INT->GPIO14  T_RST->GPIO13
+// MSP3526 3.5" IPS ST7796U SPI + FT6336U I2C0 touch (P06 finalized pinout):
+// 1:VCC->5V(1-to-4)  2:GND->GND  3:LCD_CS->GPIO10  4:LCD_RST->GPIO8
+// 5:LCD_RS(DC)->GPIO9  6:SDI(MOSI)->GPIO11  7:SCK->GPIO12  8:LED(BL)->GPIO17
+// 9:SDO(MISO)->NC  10:CTP_SCL->GPIO21  11:CTP_RST->GPIO13
+// 12:CTP_SDA->GPIO18  13:CTP_INT->GPIO14(optional)  14:SD_CS->NC
+#if defined(CONFIG_VOICE_LCD_ROTATION) && ((CONFIG_VOICE_LCD_ROTATION == 1) || (CONFIG_VOICE_LCD_ROTATION == 3))
+#define SCREEN_W 480
+#define SCREEN_H 320
+#else
 #define SCREEN_W 320
 #define SCREEN_H 480
+#endif
 bool screen_init(void);
 void screen_fill(uint16_t rgb565);
 void screen_rect(int x,int y,int w,int h,uint16_t c);

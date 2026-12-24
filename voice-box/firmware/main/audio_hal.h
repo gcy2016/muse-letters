@@ -1,4 +1,5 @@
-// I2S audio HAL for INMP441 (I2S0 RX) and MAX98357A (I2S1 TX).
+// I2S/I2C audio HAL for ES7210 dual-mic (or legacy INMP441) on I2S0 RX
+// and PCM5102A DAC / MAX98357A amp on I2S1 TX.
 #pragma once
 
 #include <stdbool.h>

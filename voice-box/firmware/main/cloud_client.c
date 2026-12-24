@@ -183,6 +183,8 @@ bool cloud_request_update(void) {
   return send_text(k_check, sizeof(k_check) - 1);
 }
 
+static void json_escape_str(const char *src, char *dst, size_t dst_size);
+
 static void send_json_status(void) {
   wifi_status_t w;
   wifi_get_status(&w);
@@ -192,6 +194,10 @@ static void send_json_status(void) {
   audio_hal_get_diag(&a);
   char wol_mac[18];
   wol_get_mac(wol_mac, sizeof(wol_mac));
+  char esc_ssid[68];
+  char esc_merr[256];
+  json_escape_str(w.sta_ssid, esc_ssid, sizeof(esc_ssid));
+  json_escape_str(music_last_error(), esc_merr, sizeof(esc_merr));
   char body[1024];
   int n = snprintf(
       body, sizeof(body),
@@ -203,7 +209,7 @@ static void send_json_status(void) {
       "\"audio\":{\"mic_err\":%d,\"spk_err\":%d,\"mic_ok\":%lu,"
       "\"mic_fail\":%lu,\"mic_peak\":%ld,\"spk_ok\":%lu,\"spk_fail\":%lu},"
       "\"music\":{\"playing\":%s,\"dl\":%lu,\"tot\":%lu,\"err\":\"%s\"}}",
-      ota_running_version(), (unsigned long)(now_ms() / 1000), w.sta_ssid,
+      ota_running_version(), (unsigned long)(now_ms() / 1000), esc_ssid,
       w.sta_ip, w.sta_rssi, (unsigned)w.saved_count, wol_mac,
       (unsigned long)s_tx_dropped, (unsigned long)esp_get_free_heap_size(),
       voice_state_name(v.state), v.sr_ready ? "true" : "false",
@@ -214,7 +220,7 @@ static void send_json_status(void) {
       (unsigned long)a.spk_ok_cnt, (unsigned long)a.spk_err_cnt,
       music_is_playing() ? "true" : "false",
       (unsigned long)music_downloaded_bytes(),
-      (unsigned long)music_total_bytes(), music_last_error());
+      (unsigned long)music_total_bytes(), esc_merr);
   if (n > 0 && (size_t)n < sizeof(body)) {
     send_text(body, (size_t)n);
   }
