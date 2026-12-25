@@ -715,15 +715,6 @@ esp_err_t box_sync_init(void) {
   setenv("TZ", "CST-8", 1);
   tzset();
 
-  if (!s_sntp_started) {
-    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "ntp.aliyun.com");
-    esp_sntp_setservername(1, "cn.pool.ntp.org");
-    esp_sntp_setservername(2, "pool.ntp.org");
-    esp_sntp_init();
-    s_sntp_started = true;
-  }
-
   esp_vfs_spiffs_conf_t conf = {
       .base_path = STORAGE_BASE,
       .partition_label = "storage",
@@ -750,6 +741,15 @@ esp_err_t box_sync_init(void) {
 }
 
 esp_err_t box_sync_start(void) {
+  // Start SNTP only after wifi_start() has initialized esp_netif / lwIP tcpip.
+  if (!s_sntp_started) {
+    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "ntp.aliyun.com");
+    esp_sntp_setservername(1, "cn.pool.ntp.org");
+    esp_sntp_setservername(2, "pool.ntp.org");
+    esp_sntp_init();
+    s_sntp_started = true;
+  }
   if (s_sync_task != NULL) return ESP_OK;
   BaseType_t ok = xTaskCreatePinnedToCore(box_sync_task, "box_sync", 6144, NULL,
                                           3, &s_sync_task, 0);
