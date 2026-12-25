@@ -8,6 +8,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "audio_hal.h"
 #include "decoder/impl/esp_mp3_dec.h"
@@ -17,9 +18,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
-#include "nvs.h"
 #include <stdarg.h>
 #include "lwip/netdb.h"
 #include "lwip/inet.h"
@@ -30,10 +31,22 @@ static const char *TAG = "music";
 #define PREBUF_BYTES (512 * 1024)
 #define IN_CAP (48 * 1024)
 #define OUT_INIT_CAP (16 * 1024)
-#define URL_CAP 640
 
-static char s_url[URL_CAP];
+typedef struct {
+  char url[MUSIC_URL_CAP];
+  char title[MUSIC_TITLE_CAP];
+  char artist[MUSIC_ARTIST_CAP];
+  uint32_t duration_sec;
+} music_track_t;
+
+static SemaphoreHandle_t s_mutex = NULL;
+static char s_url[MUSIC_URL_CAP];
+static char s_title[MUSIC_TITLE_CAP];
+static char s_artist[MUSIC_ARTIST_CAP];
+static uint32_t s_duration_sec = 0;
+static volatile uint32_t s_elapsed_sec = 0;
 static volatile bool s_stop = false;
+static volatile bool s_paused = false;
 static volatile bool s_playing = false;
 static StreamBufferHandle_t s_ring = NULL;
 static volatile bool s_prod_done = false;
@@ -41,21 +54,98 @@ static volatile uint32_t s_downloaded = 0;
 static volatile uint32_t s_total_bytes = 0;
 static char s_last_err[128] = "";
 
+static music_track_t s_history[MUSIC_HISTORY_MAX];
+static int s_hist_count = 0;
+static int s_hist_idx = -1;
+
+static void ensure_mutex(void) {
+  if (s_mutex == NULL) {
+    s_mutex = xSemaphoreCreateMutex();
+  }
+}
+
+static void m_lock(void) {
+  ensure_mutex();
+  if (s_mutex != NULL) xSemaphoreTake(s_mutex, portMAX_DELAY);
+}
+
+static void m_unlock(void) {
+  if (s_mutex != NULL) xSemaphoreGive(s_mutex);
+}
+
 static void set_err(const char *fmt, ...) {
   char buf[sizeof(s_last_err)];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
+  m_lock();
   strlcpy(s_last_err, buf, sizeof(s_last_err));
+  m_unlock();
+}
+
+static int hex_val(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static void parse_title_from_url(const char *url, char *out, size_t out_cap) {
+  if (out_cap == 0) return;
+  out[0] = '\0';
+  if (url == NULL || url[0] == '\0') {
+    strlcpy(out, "未知曲目", out_cap);
+    return;
+  }
+  const char *path = strstr(url, "://");
+  path = path ? strchr(path + 3, '/') : url;
+  if (path == NULL) {
+    strlcpy(out, "未知曲目", out_cap);
+    return;
+  }
+  const char *end = path + strlen(path);
+  const char *q = strchr(path, '?');
+  const char *h = strchr(path, '#');
+  if (q && q < end) end = q;
+  if (h && h < end) end = h;
+
+  const char *last_slash = path;
+  for (const char *p = path; p < end; p++) {
+    if (*p == '/') last_slash = p + 1;
+  }
+  size_t len = (size_t)(end - last_slash);
+  if (len == 0) {
+    strlcpy(out, "未知曲目", out_cap);
+    return;
+  }
+  size_t o = 0;
+  for (size_t i = 0; i < len && o + 1 < out_cap; i++) {
+    if (last_slash[i] == '%' && i + 2 < len) {
+      int hi = hex_val(last_slash[i + 1]);
+      int lo = hex_val(last_slash[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out[o++] = (char)(hi * 16 + lo);
+        i += 2;
+        continue;
+      }
+    }
+    out[o++] = last_slash[i];
+  }
+  out[o] = '\0';
+  // Strip trailing ".mp3" extension for display readability.
+  if (o > 4 && strcasecmp(out + o - 4, ".mp3") == 0) {
+    out[o - 4] = '\0';
+  }
+  if (out[0] == '\0') {
+    strlcpy(out, "未知曲目", out_cap);
+  }
 }
 
 const char *music_last_error(void) { return s_last_err; }
 uint32_t music_total_bytes(void) { return s_total_bytes; }
-
 uint32_t music_downloaded_bytes(void) { return s_downloaded; }
-
-static volatile int s_vol = 100;
+uint32_t music_elapsed_sec(void) { return s_elapsed_sec; }
 
 // Wake pad (parameters ear-tuned by the user 2026-12-02): 0.5 s of pink
 // noise at ~0.05 FS before content whenever the speaker has been idle for
@@ -78,7 +168,7 @@ static float pink_noise_sample(void) {
   return (s_pink_b0 + s_pink_b1 + s_pink_b2 + white * 0.1848f) * 0.5f;
 }
 
-static void play_wake_pad(int rate, int ch, int vol) {
+static void play_wake_pad(int rate, int ch) {
   if (rate <= 0) return;
   if (ch <= 0) ch = 1;
   size_t total = (size_t)rate * WAKE_PAD_MS / 1000;
@@ -94,7 +184,6 @@ static void play_wake_pad(int rate, int ch, int vol) {
       if (pos < edge) g = (float)pos / (float)edge;
       else if (pos >= total - edge) g = (float)(total - pos) / (float)edge;
       float v = pink_noise_sample() * WAKE_PAD_AMP * g * 32767.0f;
-      if (vol != 100) v *= (float)vol / 100.0f;
       if (v > 32767.0f) v = 32767.0f;
       if (v < -32768.0f) v = -32768.0f;
       for (int c = 0; c < ch; c++) buf[f * ch + c] = (int16_t)v;
@@ -103,31 +192,10 @@ static void play_wake_pad(int rate, int ch, int vol) {
     done += chunk;
   }
 }
-static bool s_vol_loaded = false;
 
-static void vol_load(void) {
-  nvs_handle_t h;
-  if (nvs_open("musiccfg", NVS_READONLY, &h) == ESP_OK) {
-    uint8_t v = 0;
-    if (nvs_get_u8(h, "vol", &v) == ESP_OK && v <= 100) s_vol = v;
-    nvs_close(h);
-  }
-  s_vol_loaded = true;
-}
+int music_volume(void) { return audio_hal_get_volume(); }
 
-int music_volume(void) { return s_vol; }
-
-void music_set_volume(int pct) {
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  s_vol = pct;
-  nvs_handle_t h;
-  if (nvs_open("musiccfg", NVS_READWRITE, &h) == ESP_OK) {
-    nvs_set_u8(h, "vol", (uint8_t)pct);
-    nvs_commit(h);
-    nvs_close(h);
-  }
-}
+void music_set_volume(int pct) { audio_hal_set_volume(pct); }
 
 const char *music_current_url(void) { return s_url; }
 
@@ -239,7 +307,11 @@ static void producer_task(void *arg) {
                                             pdMS_TO_TICKS(500));
             off += sent;
             if (sent == 0) {
-              if (++send_stall > 30) {
+              if (s_paused) {
+                // Consumer is intentionally paused; keep the ring full without tripping stall timeout.
+                send_stall = 0;
+                last_progress_ms = esp_timer_get_time() / 1000;
+              } else if (++send_stall > 30) {
                 set_err("ring blocked at %u", (unsigned)s_downloaded);
                 ESP_LOGW(TAG, "ring buffer blocked, aborting session");
                 s_stop = true;
@@ -338,10 +410,22 @@ static void player_task(void *arg) {
     bool src_done = false;
     bool format_set = false;
     bool pad_done = false;
+    bool pause_flushed = false;
     uint32_t cur_rate = 0;
     uint8_t cur_ch = 0;
+    uint64_t decoded_frames = 0;
 
     while (!s_stop) {
+      if (s_paused) {
+        if (!pause_flushed) {
+          audio_hal_spk_flush_silence();
+          pause_flushed = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+        continue;
+      }
+      pause_flushed = false;
+
       // Refill the decode input from the ring.
       if (in_len < IN_CAP) {
         size_t got = xStreamBufferReceive(s_ring, inbuf + in_len,
@@ -360,7 +444,7 @@ static void player_task(void *arg) {
 
       // Decode as much as possible from the buffer.
       bool progress = false;
-      while (in_len > 0 && !s_stop) {
+      while (in_len > 0 && !s_stop && !s_paused) {
         esp_audio_dec_in_raw_t raw = {
             .buffer = inbuf,
             .len = (uint32_t)in_len,
@@ -425,22 +509,17 @@ static void player_task(void *arg) {
               pad_done = true;
               if (esp_timer_get_time() / 1000 - s_last_end_ms >=
                   WAKE_PAD_IDLE_MS) {
-                play_wake_pad(cur_rate, cur_ch ? cur_ch : 1, s_vol);
+                play_wake_pad(cur_rate, cur_ch ? cur_ch : 1);
               }
             }
-            // Content itself is plain direct output (user decision
-            // 2026-12-02): no tone, no silence, no fade-in in the content;
-            // only the short pink-noise wake pad above precedes it.
-            int vol = s_vol;
-            if (vol != 100) {
-              int16_t *pcm = (int16_t *)out_buf;
-              size_t n = frame.decoded_size / sizeof(int16_t);
-              for (size_t i = 0; i < n; i++) {
-                pcm[i] = (int16_t)(((int32_t)pcm[i] * vol) / 100);
-              }
+            // Output goes straight to audio_hal_spk_write(), which applies the
+            // unified system volume (no duplicate scaling here).
+            size_t samples = frame.decoded_size / sizeof(int16_t);
+            audio_hal_spk_write((const int16_t *)out_buf, samples, 1000);
+            if (cur_rate > 0 && cur_ch > 0) {
+              decoded_frames += samples / cur_ch;
+              s_elapsed_sec = (uint32_t)(decoded_frames / cur_rate);
             }
-            audio_hal_spk_write((const int16_t *)out_buf,
-                                frame.decoded_size / sizeof(int16_t), 1000);
           }
         }
         if (raw.consumed == 0 && frame.decoded_size == 0) {
@@ -475,13 +554,15 @@ cleanup_all:
   }
   ESP_LOGI(TAG, "playback stopped");
   s_last_end_ms = esp_timer_get_time() / 1000;
+  s_paused = false;
   s_playing = false;
   vTaskDelete(NULL);
 }
 
-esp_err_t music_play_url(const char *url) {
-  if (!s_vol_loaded) vol_load();
-  if (url == NULL || url[0] == 0 || strlen(url) >= URL_CAP) {
+static esp_err_t start_track_internal(const music_track_t *track,
+                                      bool push_history) {
+  if (track == NULL || track->url[0] == '\0' ||
+      strlen(track->url) >= MUSIC_URL_CAP) {
     return ESP_ERR_INVALID_ARG;
   }
   if (s_playing) {
@@ -494,9 +575,38 @@ esp_err_t music_play_url(const char *url) {
       return ESP_ERR_INVALID_STATE;
     }
   }
-  strlcpy(s_url, url, sizeof(s_url));
+
+  m_lock();
+  strlcpy(s_url, track->url, sizeof(s_url));
+  strlcpy(s_title, track->title, sizeof(s_title));
+  strlcpy(s_artist, track->artist, sizeof(s_artist));
+  s_duration_sec = track->duration_sec;
+  s_last_err[0] = '\0';
+  if (push_history) {
+    if (s_hist_idx >= 0 && s_hist_idx < s_hist_count &&
+        strcmp(s_history[s_hist_idx].url, track->url) == 0) {
+      s_history[s_hist_idx] = *track;
+    } else {
+      // Truncate forward entries if playing a new track after stepping back.
+      if (s_hist_idx >= 0 && s_hist_idx < s_hist_count - 1) {
+        s_hist_count = s_hist_idx + 1;
+      }
+      if (s_hist_count >= MUSIC_HISTORY_MAX) {
+        memmove(&s_history[0], &s_history[1],
+                (MUSIC_HISTORY_MAX - 1) * sizeof(music_track_t));
+        s_hist_count = MUSIC_HISTORY_MAX - 1;
+      }
+      s_history[s_hist_count] = *track;
+      s_hist_idx = s_hist_count;
+      s_hist_count++;
+    }
+  }
+  m_unlock();
+
   s_total_bytes = 0;
-  set_err("");
+  s_downloaded = 0;
+  s_elapsed_sec = 0;
+  s_paused = false;
   s_stop = false;
   if (xTaskCreate(player_task, "music", 16384, NULL, 5, NULL) != pdPASS) {
     return ESP_ERR_NO_MEM;
@@ -504,6 +614,103 @@ esp_err_t music_play_url(const char *url) {
   return ESP_OK;
 }
 
-void music_stop(void) { s_stop = true; }
+esp_err_t music_play_track(const char *url, const char *title,
+                           const char *artist, uint32_t duration_sec) {
+  if (url == NULL || url[0] == '\0' || strlen(url) >= MUSIC_URL_CAP) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  music_track_t *t = calloc(1, sizeof(*t));
+  if (t == NULL) return ESP_ERR_NO_MEM;
+  strlcpy(t->url, url, sizeof(t->url));
+  if (title != NULL && title[0] != '\0') {
+    strlcpy(t->title, title, sizeof(t->title));
+  } else {
+    parse_title_from_url(url, t->title, sizeof(t->title));
+  }
+  if (artist != NULL) {
+    strlcpy(t->artist, artist, sizeof(t->artist));
+  }
+  t->duration_sec = duration_sec;
+  esp_err_t err = start_track_internal(t, true);
+  free(t);
+  return err;
+}
+
+esp_err_t music_play_url(const char *url) {
+  return music_play_track(url, NULL, NULL, 0);
+}
+
+void music_stop(void) {
+  s_stop = true;
+  s_paused = false;
+}
+
+void music_pause(void) {
+  if (s_playing) s_paused = true;
+}
+
+void music_resume(void) { s_paused = false; }
 
 bool music_is_playing(void) { return s_playing; }
+
+bool music_is_paused(void) { return s_playing && s_paused; }
+
+bool music_can_prev(void) {
+  m_lock();
+  bool can = (s_hist_count > 1 && s_hist_idx > 0);
+  m_unlock();
+  return can;
+}
+
+bool music_can_next(void) {
+  m_lock();
+  bool can = (s_hist_count > 1 && s_hist_idx >= 0 &&
+              s_hist_idx < s_hist_count - 1);
+  m_unlock();
+  return can;
+}
+
+esp_err_t music_prev(void) {
+  music_track_t target;
+  m_lock();
+  if (s_hist_count <= 1 || s_hist_idx <= 0) {
+    m_unlock();
+    return ESP_ERR_NOT_FOUND;
+  }
+  s_hist_idx--;
+  target = s_history[s_hist_idx];
+  m_unlock();
+  return start_track_internal(&target, false);
+}
+
+esp_err_t music_next(void) {
+  music_track_t target;
+  m_lock();
+  if (s_hist_count <= 1 || s_hist_idx < 0 || s_hist_idx >= s_hist_count - 1) {
+    m_unlock();
+    return ESP_ERR_NOT_FOUND;
+  }
+  s_hist_idx++;
+  target = s_history[s_hist_idx];
+  m_unlock();
+  return start_track_internal(&target, false);
+}
+
+void music_get_info(music_info_t *out) {
+  if (out == NULL) return;
+  memset(out, 0, sizeof(*out));
+  m_lock();
+  out->playing = s_playing;
+  out->paused = s_playing && s_paused;
+  out->can_prev = (s_hist_count > 1 && s_hist_idx > 0);
+  out->can_next = (s_hist_count > 1 && s_hist_idx >= 0 &&
+                   s_hist_idx < s_hist_count - 1);
+  out->elapsed_sec = s_elapsed_sec;
+  out->duration_sec = s_duration_sec;
+  out->downloaded_bytes = s_downloaded;
+  out->total_bytes = s_total_bytes;
+  strlcpy(out->title, s_title, sizeof(out->title));
+  strlcpy(out->artist, s_artist, sizeof(out->artist));
+  strlcpy(out->err, s_last_err, sizeof(out->err));
+  m_unlock();
+}

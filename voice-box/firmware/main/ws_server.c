@@ -459,14 +459,28 @@ static esp_err_t play_get(httpd_req_t *req) {
   if (!provision_ok(req)) {
     return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "forbidden");
   }
-  char query[768];
+  char query[1024];
   if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing url");
   }
-  char url[640];
+  char url[MUSIC_URL_CAP];
   if (httpd_query_key_value(query, "url", url, sizeof(url)) != ESP_OK ||
       url[0] == '\0') {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing url");
+  }
+  char title[MUSIC_TITLE_CAP] = "";
+  char artist[MUSIC_ARTIST_CAP] = "";
+  char dur_s[16] = "";
+  uint32_t dur = 0;
+  if (httpd_query_key_value(query, "title", title, sizeof(title)) == ESP_OK) {
+    url_decode_inplace(title);
+  }
+  if (httpd_query_key_value(query, "artist", artist, sizeof(artist)) == ESP_OK) {
+    url_decode_inplace(artist);
+  }
+  if (httpd_query_key_value(query, "dur", dur_s, sizeof(dur_s)) == ESP_OK) {
+    long v = strtol(dur_s, NULL, 10);
+    if (v > 0) dur = (uint32_t)v;
   }
   voice_status_t v;
   voice_app_get_status(&v);
@@ -475,7 +489,8 @@ static esp_err_t play_get(httpd_req_t *req) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "voice busy");
   }
   url_decode_inplace(url);
-  if (music_play_url(url) != ESP_OK) {
+  if (music_play_track(url, title[0] ? title : NULL,
+                       artist[0] ? artist : NULL, dur) != ESP_OK) {
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
                                "play failed");
   }

@@ -1,9 +1,4 @@
-// ESP32 base firmware - ESP32-S3 entry point.
-//
-// The base layer every board gets first: softAP provisioning, STA uplink,
-// the outbound cloud link and signed OTA. It carries no application payload;
-// feature firmware is built on top of this tree.
-
+// Voice-box firmware 1.4.0-voice entry point (ESP32-S3-N16R8, 480x320 LVGL UI V1.2).
 #include <stdio.h>
 #include <string.h>
 
@@ -17,15 +12,19 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "audio_hal.h"
+#include "box_prefs.h"
+#include "box_sync.h"
 #include "cloud_client.h"
+#include "gw_watch.h"
+#include "http_extra.h"
 #include "ota_update.h"
+#include "screen.h"
+#include "ui_manager.h"
 #include "voice_app.h"
 #include "voice_config.h"
 #include "wifi_ap.h"
 #include "wol.h"
-#include "screen.h"
-#include "gw_watch.h"
-#include "http_extra.h"
 #include "ws_server.h"
 
 static const char *TAG = "main";
@@ -52,8 +51,6 @@ static void status_task(void *arg) {
   unsigned tick = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
-    // LED toggles every tick (1 Hz blink); the status line below is printed
-    // every 10th tick (5 s) as before.
     tick++;
 #if CONFIG_RELAY_STATUS_LED_GPIO >= 0
     led_on = cloud_connected() ? true : !led_on;
@@ -94,15 +91,6 @@ static esp_err_t nvs_init(void) {
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
 static void ota_confirm_task(void *arg) {
   (void)arg;
-  // Confirm the new image only once it has proven the functions an update
-  // could plausibly break: the AP is up, STA joined when networks are
-  // saved, and the cloud link came up when it is configured and STA is
-  // up.  Survival alone (the old fixed 25 s) would keep an image whose
-  // Wi-Fi or cloud path is broken.  If the checks never pass within
-  // 150 s, the image stays unconfirmed and the bootloader rolls back --
-  // except when only the cloud check is outstanding at the deadline and
-  // everything local is healthy, where a server-side outage must not roll
-  // back a good image.
   bool confirmed = false;
   for (int waited = 0; waited < 150 && !confirmed; waited += 2) {
     vTaskDelay(pdMS_TO_TICKS(2000));
@@ -136,19 +124,42 @@ static void ota_confirm_task(void *arg) {
 void app_main(void) {
   esp_chip_info_t chip;
   esp_chip_info(&chip);
-  ESP_LOGI(TAG, "ESP32 base firmware %s, ESP-IDF %s, %d core(s)",
+  ESP_LOGI(TAG, "voice-box firmware %s, ESP-IDF %s, %d core(s)",
            ota_running_version(), esp_get_idf_version(), chip.cores);
   ESP_LOGI(TAG, "reset reason: %d", (int)esp_reset_reason());
 
   ESP_ERROR_CHECK(nvs_init());
+  box_prefs_init();
+  box_prefs_t prefs;
+  box_prefs_get(&prefs);
+
+  audio_hal_set_volume(prefs.volume_pct);
+  audio_hal_set_prompt_tone_en(prefs.prompt_tone_en);
+  audio_hal_set_msg_tone_en(prefs.msg_tone_en);
+  audio_hal_set_mic_muted(prefs.mic_muted);
+
   voice_config_init();
   wol_init();
-  if (screen_init()) screen_status("XIAO LU", "ready", "say ni hao xiao lu");
+
+  // Initialize SPIFFS cache + SNTP clock (non-blocking) before UI reads initial state.
+  box_sync_init();
+
+  // #257 hardened display init keeps backlight OFF until ui_manager renders first frame.
+  bool lcd_ok = screen_init();
+  if (lcd_ok) {
+    if (ui_manager_start() != ESP_OK) {
+      ESP_LOGE(TAG, "ui_manager_start failed; falling back to legacy status screen");
+      screen_status("XIAO LU", "UI init err", "");
+      screen_backlight_enable(prefs.brightness_pct);
+    }
+  } else {
+    ESP_LOGE(TAG, "screen_init failed");
+  }
+
 #if CONFIG_RELAY_STATUS_LED_GPIO >= 0
   status_led_init();
 #endif
 
-  // Netif/lwIP must exist before the HTTP server opens its listening socket.
   ESP_ERROR_CHECK(wifi_start());
 
   if (ws_server_start() != ESP_OK) {
@@ -159,11 +170,13 @@ void app_main(void) {
     ESP_LOGE(TAG, "cloud link task failed to start; local AP only");
   }
 
+  box_sync_start();
   http_extra_start();
   gw_watch_start();
 
+  // Voice pipeline failure (e.g. ES7210 mic detached on bench) must NOT disturb the UI.
   if (voice_app_start() != ESP_OK) {
-    ESP_LOGE(TAG, "voice terminal failed to start; base services still running");
+    ESP_LOGE(TAG, "voice terminal failed to start; UI & base services still running");
   }
 
   char ip[16] = "192.168.4.1";
@@ -175,9 +188,6 @@ void app_main(void) {
     ESP_LOGE(TAG, "status task not created");
   }
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-  // A freshly flashed OTA image stays in PENDING_VERIFY until the confirm
-  // task's health checks pass (see ota_confirm_task); a crash, a boot loop
-  // or broken Wi-Fi/cloud keeps it unconfirmed and the old slot returns.
   xTaskCreate(ota_confirm_task, "ota_confirm", 3072, NULL, 2, NULL);
 #endif
 }

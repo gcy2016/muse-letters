@@ -10,10 +10,17 @@
 #include "esp_log.h"
 
 static const char *TAG = "mp3_play";
+static volatile bool s_abort = false;
+
+void mp3_player_request_stop(void) { s_abort = true; }
+void mp3_player_clear_stop(void) { s_abort = false; }
 
 esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
   if (mp3_data == NULL || mp3_len == 0) {
     return ESP_ERR_INVALID_ARG;
+  }
+  if (s_abort) {
+    return ESP_OK;
   }
 
   void *dec = NULL;
@@ -44,7 +51,7 @@ esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
   size_t total_pcm_bytes = 0;
   esp_err_t result = ESP_OK;
 
-  while (raw.len > 0) {
+  while (raw.len > 0 && !s_abort) {
     esp_audio_dec_out_frame_t frame = {
         .buffer = out_buf,
         .len = out_cap,
@@ -74,7 +81,6 @@ esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
 
     if (err != ESP_AUDIO_ERR_OK) {
       if (raw.consumed == 0) {
-        // Skip one byte to resync if stream ends with trailing garbage.
         if (raw.len <= 16) {
           break;
         }
@@ -84,7 +90,7 @@ esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
       continue;
     }
 
-    if (frame.decoded_size > 0) {
+    if (frame.decoded_size > 0 && !s_abort) {
       if (!format_set && info.sample_rate > 0 &&
           (info.channel == 1 || info.channel == 2)) {
         esp_err_t ferr =
@@ -96,7 +102,7 @@ esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
         }
         format_set = true;
       }
-      if (format_set) {
+      if (format_set && !s_abort) {
         esp_err_t werr = audio_hal_spk_write(
             (const int16_t *)out_buf, frame.decoded_size / sizeof(int16_t), 500);
         if (werr != ESP_OK) {
@@ -117,8 +123,8 @@ esp_err_t mp3_player_play_buffer(const uint8_t *mp3_data, size_t mp3_len) {
   free(out_buf);
   esp_mp3_dec_close(dec);
 
-  ESP_LOGI(TAG, "played MP3 (%u bytes -> %u PCM bytes, %lu Hz %u ch)",
+  ESP_LOGI(TAG, "played MP3 (%u bytes -> %u PCM bytes, %lu Hz %u ch, abort=%d)",
            (unsigned)mp3_len, (unsigned)total_pcm_bytes,
-           (unsigned long)info.sample_rate, (unsigned)info.channel);
-  return (total_pcm_bytes > 0) ? result : ESP_FAIL;
+           (unsigned long)info.sample_rate, (unsigned)info.channel, (int)s_abort);
+  return (total_pcm_bytes > 0 || s_abort) ? result : ESP_FAIL;
 }

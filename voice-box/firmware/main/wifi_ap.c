@@ -65,8 +65,11 @@ static void note_attempt_succeeded(void) {
   s_next_attempt_ms = 0;
 }
 static SemaphoreHandle_t s_lock;
+static SemaphoreHandle_t s_scan_lock;
+static bool s_sta_netif_created;
 static saved_net_t s_nets[WIFI_MAX_SAVED];
 static size_t s_net_count;
+static char s_preferred_ssid[33];
 static char s_cur_ssid[33];
 static char s_cur_ip[16];
 static int8_t s_cur_rssi;
@@ -147,9 +150,13 @@ static void apply_sta_config(const saved_net_t *net) {
 // the supervisor task; a scan takes a couple of seconds and can briefly
 // interrupt AP traffic, so it is only done while the uplink is down.
 static const saved_net_t *pick_best_network(void) {
+  if (s_scan_lock != NULL && xSemaphoreTake(s_scan_lock, 0) != pdTRUE) {
+    return NULL;
+  }
   wifi_scan_config_t scan = {.show_hidden = false};
   esp_err_t err = esp_wifi_scan_start(&scan, true);
   if (err != ESP_OK) {
+    if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
     ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(err));
     set_error("scan failed");
     return NULL;
@@ -162,15 +169,19 @@ static const saved_net_t *pick_best_network(void) {
   }
   wifi_ap_record_t *recs = calloc(ap_num ? ap_num : 1, sizeof(*recs));
   if (recs == NULL) {
+    if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
     return NULL;
   }
   if (ap_num > 0 && esp_wifi_scan_get_ap_records(&ap_num, recs) != ESP_OK) {
     free(recs);
+    if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
     return NULL;
   }
+  if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
 
   const saved_net_t *best = NULL;
   int8_t best_rssi = -128;
+  lock();
   for (uint16_t i = 0; i < ap_num; i++) {
     // Skip enterprise APs (no plain-password join).  Compare numerically:
     // enterprise modes are 5 (WPA2-ENT) and 10+ (WPA3-ENT family), while
@@ -185,6 +196,7 @@ static const saved_net_t *pick_best_network(void) {
       best_rssi = recs[i].rssi;
     }
   }
+  unlock();
   free(recs);
   return best;
 }
@@ -305,7 +317,22 @@ static void wifi_supervisor_task(void *arg) {
       continue;
     }
 
-    if (s_net_count == 0 || s_sta_up) {
+    lock();
+    size_t net_cnt = s_net_count;
+    bool has_pref = (s_preferred_ssid[0] != '\0');
+    saved_net_t target = {0};
+    if (has_pref) {
+      int pidx = find_network(s_preferred_ssid);
+      s_preferred_ssid[0] = '\0';
+      if (pidx >= 0) {
+        target = s_nets[pidx];
+      } else {
+        has_pref = false;
+      }
+    }
+    unlock();
+
+    if (net_cnt == 0 || s_sta_up) {
       backoff_ms = 2000;
       continue;
     }
@@ -314,27 +341,32 @@ static void wifi_supervisor_task(void *arg) {
       // An attempt is already in flight; its outcome arrives as an event.
       continue;
     }
-    int64_t wait_ms = s_next_attempt_ms - now_ms();
-    if (wait_ms > 0) {
-      // Backoff after a failed attempt: sleep it out instead of rescanning
-      // immediately (the disconnect event wakes us early, hence this gate).
-      vTaskDelay(pdMS_TO_TICKS((uint32_t)wait_ms));
-      continue;
-    }
+    if (!has_pref) {
+      int64_t wait_ms = s_next_attempt_ms - now_ms();
+      if (wait_ms > 0) {
+        // Backoff after a failed attempt: sleep it out instead of rescanning
+        // immediately (the disconnect event wakes us early, hence this gate).
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)wait_ms));
+        continue;
+      }
 
-    const saved_net_t *best = pick_best_network();
-    if (best == NULL) {
-      ESP_LOGW(TAG, "no saved network visible, staying in AP mode");
-      set_error("saved network not found");
-      note_attempt_failed();
-      vTaskDelay(pdMS_TO_TICKS(backoff_ms));
-      if (backoff_ms < 60000) backoff_ms *= 2;
-      continue;
+      const saved_net_t *best = pick_best_network();
+      if (best == NULL) {
+        ESP_LOGW(TAG, "no saved network visible, staying in AP mode");
+        set_error("saved network not found");
+        note_attempt_failed();
+        vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+        if (backoff_ms < 60000) backoff_ms *= 2;
+        continue;
+      }
+      lock();
+      target = *best;
+      unlock();
     }
 
     s_sta_connecting = true;
-    apply_sta_config(best);
-    ESP_LOGI(TAG, "STA connecting to \"%s\"", best->ssid);
+    apply_sta_config(&target);
+    ESP_LOGI(TAG, "STA connecting to \"%s\"", target.ssid);
     esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
       ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(err));
@@ -375,7 +407,8 @@ esp_err_t wifi_start(void) {
   }
 
   s_lock = xSemaphoreCreateMutex();
-  if (s_lock == NULL) {
+  s_scan_lock = xSemaphoreCreateMutex();
+  if (s_lock == NULL || s_scan_lock == NULL) {
     return ESP_ERR_NO_MEM;
   }
 
@@ -399,6 +432,7 @@ esp_err_t wifi_start(void) {
   bool want_sta = s_net_count > 0;
   if (want_sta) {
     esp_netif_create_default_wifi_sta();
+    s_sta_netif_created = true;
   }
 
   ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "storage");
@@ -454,6 +488,19 @@ esp_err_t wifi_get_ap_ip(char *buf, size_t len) {
   return ESP_OK;
 }
 
+const char *wifi_get_ap_ssid(void) { return CONFIG_RELAY_AP_SSID; }
+
+static void ensure_apsta_mode(void) {
+  wifi_mode_t mode;
+  if (esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_AP) {
+    if (!s_sta_netif_created) {
+      esp_netif_create_default_wifi_sta();
+      s_sta_netif_created = true;
+    }
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+  }
+}
+
 esp_err_t wifi_add_network(const char *ssid, const char *password) {
   if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32) {
     return ESP_ERR_INVALID_ARG;
@@ -477,6 +524,7 @@ esp_err_t wifi_add_network(const char *ssid, const char *password) {
   }
   strlcpy(s_nets[idx].ssid, ssid, sizeof(s_nets[idx].ssid));
   strlcpy(s_nets[idx].pass, password, sizeof(s_nets[idx].pass));
+  strlcpy(s_preferred_ssid, ssid, sizeof(s_preferred_ssid));
   esp_err_t err = save_networks();
   unlock();
   if (err != ESP_OK) {
@@ -485,19 +533,148 @@ esp_err_t wifi_add_network(const char *ssid, const char *password) {
 
   // First saved network: switch AP -> APSTA.  The netif must exist before the
   // mode change; Wi-Fi is already started, so no second esp_wifi_start().
-  wifi_mode_t mode;
-  if (esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_AP) {
-    esp_netif_create_default_wifi_sta();
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
-  }
+  ensure_apsta_mode();
+  s_fail_count = 0;
+  s_next_attempt_ms = 0;
   s_sta_up = false;
   if (s_supervisor) xTaskNotifyGive(s_supervisor);
+  return ESP_OK;
+}
+
+size_t wifi_get_saved_ssids(char ssids[][33], size_t max_n) {
+  if (ssids == NULL || max_n == 0) return 0;
+  size_t n = 0;
+  lock();
+  n = s_net_count < max_n ? s_net_count : max_n;
+  for (size_t i = 0; i < n; i++) {
+    strlcpy(ssids[i], s_nets[i].ssid, 33);
+  }
+  unlock();
+  return n;
+}
+
+esp_err_t wifi_connect_saved(const char *ssid) {
+  if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  lock();
+  if (find_network(ssid) < 0) {
+    unlock();
+    return ESP_ERR_NOT_FOUND;
+  }
+  if (s_sta_up && strcmp(s_cur_ssid, ssid) == 0) {
+    s_preferred_ssid[0] = '\0';
+    unlock();
+    return ESP_OK;
+  }
+  strlcpy(s_preferred_ssid, ssid, sizeof(s_preferred_ssid));
+  unlock();
+
+  ensure_apsta_mode();
+  s_fail_count = 0;
+  s_next_attempt_ms = 0;
+  if (s_sta_up || s_sta_connecting) {
+    esp_wifi_disconnect();
+  }
+  if (s_supervisor) xTaskNotifyGive(s_supervisor);
+  return ESP_OK;
+}
+
+static int cmp_scan_rssi_desc(const void *a, const void *b) {
+  const wifi_scan_item_t *ia = (const wifi_scan_item_t *)a;
+  const wifi_scan_item_t *ib = (const wifi_scan_item_t *)b;
+  if (ib->rssi != ia->rssi) return (int)ib->rssi - (int)ia->rssi;
+  return strcmp(ia->ssid, ib->ssid);
+}
+
+esp_err_t wifi_scan_nearby(wifi_scan_item_t *out, size_t max_n, size_t *out_n) {
+  if (out_n != NULL) *out_n = 0;
+  if (out == NULL || max_n == 0) return ESP_ERR_INVALID_ARG;
+  if (s_sta_connecting) return ESP_ERR_INVALID_STATE;
+  if (s_scan_lock != NULL && xSemaphoreTake(s_scan_lock, 0) != pdTRUE) {
+    return ESP_ERR_INVALID_STATE;
+  }
+
+  ensure_apsta_mode();
+
+  wifi_scan_config_t scan = {.show_hidden = false};
+  esp_err_t err = esp_wifi_scan_start(&scan, true);
+  if (err != ESP_OK) {
+    if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
+    return err;
+  }
+
+  uint16_t ap_num = 0;
+  esp_wifi_scan_get_ap_num(&ap_num);
+  if (ap_num > 64) ap_num = 64;
+
+  wifi_ap_record_t *recs = NULL;
+  if (ap_num > 0) {
+    recs = calloc(ap_num, sizeof(*recs));
+    if (recs == NULL) {
+      if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
+      return ESP_ERR_NO_MEM;
+    }
+    err = esp_wifi_scan_get_ap_records(&ap_num, recs);
+    if (err != ESP_OK) {
+      free(recs);
+      if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
+      return err;
+    }
+  }
+  if (s_scan_lock != NULL) xSemaphoreGive(s_scan_lock);
+
+  wifi_scan_item_t *tmp = calloc(64, sizeof(*tmp));
+  if (tmp == NULL) {
+    free(recs);
+    return ESP_ERR_NO_MEM;
+  }
+  size_t count = 0;
+  lock();
+  for (uint16_t i = 0; i < ap_num; i++) {
+    const char *ssid = (const char *)recs[i].ssid;
+    if (ssid[0] == '\0') continue;
+    // Deduplicate by SSID, keeping the strongest signal.
+    int dup = -1;
+    for (size_t j = 0; j < count; j++) {
+      if (strcmp(tmp[j].ssid, ssid) == 0) {
+        dup = (int)j;
+        break;
+      }
+    }
+    if (dup >= 0) {
+      if (recs[i].rssi > tmp[dup].rssi) {
+        tmp[dup].rssi = recs[i].rssi;
+        tmp[dup].secure = (recs[i].authmode != WIFI_AUTH_OPEN);
+      }
+      continue;
+    }
+    if (count >= 64) break;
+    strlcpy(tmp[count].ssid, ssid, sizeof(tmp[count].ssid));
+    tmp[count].rssi = recs[i].rssi;
+    tmp[count].secure = (recs[i].authmode != WIFI_AUTH_OPEN);
+    tmp[count].saved = (find_network(ssid) >= 0);
+    count++;
+  }
+  unlock();
+  free(recs);
+
+  if (count > 1) {
+    qsort(tmp, count, sizeof(tmp[0]), cmp_scan_rssi_desc);
+  }
+  size_t copy_n = count < max_n ? count : max_n;
+  if (copy_n > 0) {
+    memcpy(out, tmp, copy_n * sizeof(wifi_scan_item_t));
+  }
+  free(tmp);
+  if (out_n != NULL) *out_n = copy_n;
   return ESP_OK;
 }
 
 esp_err_t wifi_clear_networks(void) {
   lock();
   s_net_count = 0;
+  s_preferred_ssid[0] = '\0';
   memset(s_nets, 0, sizeof(s_nets));
   esp_err_t err = save_networks();
   unlock();

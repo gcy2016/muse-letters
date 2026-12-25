@@ -26,6 +26,14 @@ static i2c_master_dev_handle_t s_es7210_dev;
 static uint32_t s_spk_rate = 16000;
 static uint8_t s_spk_channels = 1;
 static bool s_tx_enabled;
+static volatile int s_vol_pct = CONFIG_VOICE_SPK_VOLUME_PCT;
+static volatile bool s_mic_muted = false;
+static volatile bool s_prompt_tone_en = true;
+static volatile bool s_msg_tone_en = true;
+#if CONFIG_VOICE_MIC_ES7210
+static bool s_es7210_ready = false;
+static SemaphoreHandle_t s_es7210_mutex;
+#endif
 static audio_diag_t s_diag = {
     .mic_init_err = ESP_ERR_INVALID_STATE,
     .spk_init_err = ESP_ERR_INVALID_STATE,
@@ -159,7 +167,8 @@ static esp_err_t es7210_init_codec(void) {
   err |= es7210_update_bits(ES7210_REG01_CLOCK_OFF, 0x0B, 0x00);
   err |= es7210_write_reg(ES7210_REG40_ANALOG, 0x43);
   err |= es7210_update_bits(ES7210_REG14_ADC34_MUTE, 0x03, 0x00);
-  err |= es7210_update_bits(ES7210_REG15_ADC12_MUTE, 0x03, 0x00);
+  err |= es7210_update_bits(ES7210_REG15_ADC12_MUTE, 0x03,
+                            s_mic_muted ? 0x03 : 0x00);
   err |= es7210_write_reg(ES7210_REG00_RESET, 0x71);
   err |= es7210_write_reg(ES7210_REG00_RESET, 0x41);
   if (err != ESP_OK) {
@@ -167,6 +176,7 @@ static esp_err_t es7210_init_codec(void) {
     return ESP_FAIL;
   }
 
+  s_es7210_ready = true;
   ESP_LOGI(TAG,
            "ES7210 dual-mic ready (I2C1 SDA=%d SCL=%d addr=0x%02x, gain=%ddB)",
            CONFIG_VOICE_MIC_I2C_SDA_GPIO, CONFIG_VOICE_MIC_I2C_SCL_GPIO,
@@ -304,6 +314,11 @@ static esp_err_t init_spk_i2s(void) {
 }
 
 esp_err_t audio_hal_init(void) {
+#if CONFIG_VOICE_MIC_ES7210
+  if (s_es7210_mutex == NULL) {
+    s_es7210_mutex = xSemaphoreCreateMutex();
+  }
+#endif
   // Initialize RX and TX independently so a mic init failure never prevents
   // the speaker from coming up (and vice versa).
   s_diag.mic_init_err = init_mic_i2s();
@@ -332,6 +347,35 @@ void audio_hal_get_diag(audio_diag_t *out) {
   if (out == NULL) return;
   *out = s_diag;
 }
+
+void audio_hal_set_volume(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  s_vol_pct = pct;
+}
+
+int audio_hal_get_volume(void) { return s_vol_pct; }
+
+void audio_hal_set_mic_muted(bool muted) {
+  s_mic_muted = muted;
+#if CONFIG_VOICE_MIC_ES7210
+  if (s_es7210_ready && s_es7210_dev != NULL) {
+    if (s_es7210_mutex != NULL) xSemaphoreTake(s_es7210_mutex, portMAX_DELAY);
+    esp_err_t err = es7210_update_bits(ES7210_REG15_ADC12_MUTE, 0x03,
+                                       muted ? 0x03 : 0x00);
+    if (s_es7210_mutex != NULL) xSemaphoreGive(s_es7210_mutex);
+    if (err != ESP_OK) {
+      ESP_LOGW(TAG, "ES7210 mute write failed: %s", esp_err_to_name(err));
+    }
+  }
+#endif
+}
+
+bool audio_hal_is_mic_muted(void) { return s_mic_muted; }
+
+void audio_hal_set_prompt_tone_en(bool en) { s_prompt_tone_en = en; }
+
+void audio_hal_set_msg_tone_en(bool en) { s_msg_tone_en = en; }
 
 esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
                                 size_t max_samples, size_t *out_samples,
@@ -369,6 +413,15 @@ esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
     if (av > peak) peak = av;
     dst[i] = (int16_t)v;
   }
+  if (s_mic_muted) {
+    memset(dst, 0, count * sizeof(int16_t));
+    if (raw_dst != NULL && count > 0) {
+      memset(raw_dst, 0, count * sizeof(int32_t));
+    }
+    s_diag.mic_peak_abs = 0;
+    if (out_samples) *out_samples = count;
+    return ESP_OK;
+  }
   s_diag.mic_peak_abs = peak;
   if (out_samples) *out_samples = count;
   return ESP_OK;
@@ -384,6 +437,15 @@ esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
   }
   s_diag.mic_ok_cnt++;
   size_t count = bytes_read / sizeof(int32_t);
+  if (s_mic_muted) {
+    memset(dst, 0, count * sizeof(int16_t));
+    if (raw_dst != NULL && count > 0) {
+      memset(raw_dst, 0, count * sizeof(int32_t));
+    }
+    s_diag.mic_peak_abs = 0;
+    if (out_samples) *out_samples = count;
+    return ESP_OK;
+  }
   if (raw_dst != NULL && count > 0) {
     memcpy(raw_dst, raw_buf, count * sizeof(int32_t));
   }
@@ -479,19 +541,26 @@ esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
   }
   int16_t scaled[512];
   size_t pos = 0;
-  const int32_t vol = CONFIG_VOICE_SPK_VOLUME_PCT;
+  const int32_t vol = s_vol_pct;
   while (pos < sample_count) {
     size_t chunk = sample_count - pos;
     if (chunk > 512) chunk = 512;
-    for (size_t i = 0; i < chunk; i++) {
-      int32_t v = ((int32_t)pcm[pos + i] * vol) / 100;
-      if (v > 32767) v = 32767;
-      if (v < -32768) v = -32768;
-      scaled[i] = (int16_t)v;
+    const int16_t *src = scaled;
+    if (vol <= 0) {
+      memset(scaled, 0, chunk * sizeof(int16_t));
+    } else if (vol >= 100) {
+      src = pcm + pos;
+    } else {
+      for (size_t i = 0; i < chunk; i++) {
+        int32_t v = ((int32_t)pcm[pos + i] * vol) / 100;
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        scaled[i] = (int16_t)v;
+      }
     }
     size_t written = 0;
     esp_err_t err = i2s_channel_write(
-        s_tx_chan, scaled, chunk * sizeof(int16_t), &written, timeout_ms);
+        s_tx_chan, src, chunk * sizeof(int16_t), &written, timeout_ms);
     if (err != ESP_OK) {
       s_diag.spk_err_cnt++;
       s_diag.spk_last_err = err;
@@ -546,26 +615,38 @@ static void play_tone(float freq_hz, int duration_ms, float amp) {
 }
 
 void audio_hal_play_wake_chime(void) {
+  if (!s_prompt_tone_en || !audio_hal_spk_ready()) return;
   play_tone(880.0f, 70, 0.35f);
   play_tone(1320.0f, 90, 0.35f);
   audio_hal_spk_flush_silence();
 }
 
 void audio_hal_play_end_tone(void) {
+  if (!s_prompt_tone_en || !audio_hal_spk_ready()) return;
   play_tone(660.0f, 80, 0.25f);
   audio_hal_spk_flush_silence();
 }
 
 void audio_hal_play_error_tone(void) {
+  if (!s_prompt_tone_en || !audio_hal_spk_ready()) return;
   play_tone(440.0f, 100, 0.30f);
   play_tone(330.0f, 140, 0.30f);
   audio_hal_spk_flush_silence();
 }
 
 void audio_hal_play_wol_ok_tone(void) {
+  if (!s_prompt_tone_en || !audio_hal_spk_ready()) return;
   play_tone(880.0f, 100, 0.65f);
   play_tone(1175.0f, 100, 0.65f);
   play_tone(1568.0f, 160, 0.70f);
+  audio_hal_spk_flush_silence();
+}
+
+void audio_hal_play_msg_tone(void) {
+  if (!s_msg_tone_en || !audio_hal_spk_ready()) return;
+  // Soft two-note chime for incoming messages (skipped during night mode by caller).
+  play_tone(784.0f, 70, 0.22f);
+  play_tone(1046.5f, 120, 0.24f);
   audio_hal_spk_flush_silence();
 }
 

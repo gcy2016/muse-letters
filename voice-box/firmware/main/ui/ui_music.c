@@ -1,0 +1,323 @@
+#include "ui_music.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "audio_hal.h"
+#include "box_prefs.h"
+#include "music_player.h"
+#include "ui_fonts.h"
+#include "ui_lulu.h"
+#include "ui_manager.h"
+#include "ui_theme.h"
+
+static lv_obj_t *s_scr = NULL;
+static ui_lulu_t *s_lulu = NULL;
+
+static lv_obj_t *s_card = NULL;
+static lv_obj_t *s_title_lbl = NULL;
+static lv_obj_t *s_artist_lbl = NULL;
+static lv_obj_t *s_time_lbl = NULL;
+static lv_obj_t *s_prog_bar = NULL;
+static lv_obj_t *s_err_lbl = NULL;
+
+static lv_obj_t *s_btn_prev = NULL;
+static lv_obj_t *s_btn_prev_icon = NULL;
+static lv_obj_t *s_btn_play = NULL;
+static lv_obj_t *s_btn_play_icon = NULL;
+static lv_obj_t *s_btn_next = NULL;
+static lv_obj_t *s_btn_next_icon = NULL;
+
+static lv_obj_t *s_btn_vdown = NULL;
+static lv_obj_t *s_btn_vdown_icon = NULL;
+static lv_obj_t *s_vol_bar = NULL;
+static lv_obj_t *s_vol_lbl = NULL;
+static lv_obj_t *s_btn_vup = NULL;
+static lv_obj_t *s_btn_vup_icon = NULL;
+
+static lv_obj_t *s_btn_home = NULL;
+static lv_obj_t *s_btn_home_lbl = NULL;
+
+static bool s_night = false;
+
+static void fmt_mmss(uint32_t sec, char *buf, size_t len) {
+  snprintf(buf, len, "%02lu:%02lu", (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+}
+
+static void prev_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  if (music_can_prev()) {
+    music_prev();
+    ui_music_refresh();
+  }
+}
+
+static void play_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  music_info_t info;
+  music_get_info(&info);
+  if (info.playing && !info.paused) {
+    music_pause();
+  } else if (info.paused) {
+    music_resume();
+  } else {
+    const char *url = music_current_url();
+    if (url && url[0]) {
+      music_play_url(url);
+    } else {
+      ui_manager_show_toast("暂无播放记录", 1800);
+    }
+  }
+  ui_music_refresh();
+}
+
+static void next_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  if (music_can_next()) {
+    music_next();
+    ui_music_refresh();
+  }
+}
+
+static void adjust_volume(int delta) {
+  ui_manager_note_touch();
+  int v = audio_hal_get_volume() + delta;
+  if (v < 0) v = 0;
+  if (v > 100) v = 100;
+  audio_hal_set_volume(v);
+  box_prefs_set_volume((uint8_t)v);
+  ui_music_refresh();
+}
+
+static void vdown_cb(lv_event_t *e) {
+  (void)e;
+  adjust_volume(-5);
+}
+
+static void vup_cb(lv_event_t *e) {
+  (void)e;
+  adjust_volume(5);
+}
+
+static void home_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  ui_manager_goto(UI_PAGE_HOME);
+}
+
+lv_obj_t *ui_music_create(void) {
+  if (s_scr) return s_scr;
+  const ui_theme_colors_t *th = ui_theme_get(false);
+
+  s_scr = lv_obj_create(NULL);
+  ui_style_screen(s_scr, th);
+
+  // Left side Lulu in music mood
+  s_lulu = ui_lulu_create(s_scr);
+  if (s_lulu) {
+    lv_obj_set_pos(ui_lulu_obj(s_lulu), 10, 70);
+    ui_lulu_set_base_mood(s_lulu, LULU_MOOD_MUSIC);
+    ui_lulu_set_mood(s_lulu, LULU_MOOD_MUSIC, 0);
+  }
+
+  // Right side card (200,26) 268x268
+  s_card = lv_obj_create(s_scr);
+  ui_style_card(s_card, th, 16);
+  lv_obj_set_size(s_card, 268, 268);
+  lv_obj_set_pos(s_card, 200, 26);
+  lv_obj_set_style_pad_all(s_card, 14, 0);
+
+  s_title_lbl = ui_create_cn_label(s_card, "无播放记录", th->text, true);
+  lv_obj_set_width(s_title_lbl, 240);
+  lv_label_set_long_mode(s_title_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+  lv_obj_set_pos(s_title_lbl, 0, 2);
+
+  s_artist_lbl = ui_create_cn_label(s_card, "", th->text_muted, false);
+  lv_obj_set_width(s_artist_lbl, 240);
+  lv_label_set_long_mode(s_artist_lbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_pos(s_artist_lbl, 0, 32);
+
+  s_prog_bar = lv_bar_create(s_card);
+  lv_obj_set_size(s_prog_bar, 240, 8);
+  lv_obj_set_pos(s_prog_bar, 0, 66);
+  lv_bar_set_range(s_prog_bar, 0, 100);
+  lv_bar_set_value(s_prog_bar, 0, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(s_prog_bar, th->card_alt, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_prog_bar, th->primary, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(s_prog_bar, 4, LV_PART_MAIN);
+  lv_obj_set_style_radius(s_prog_bar, 4, LV_PART_INDICATOR);
+  lv_obj_add_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+
+  s_time_lbl = ui_create_cn_label(s_card, "00:00", th->text_muted, false);
+  lv_obj_set_pos(s_time_lbl, 0, 78);
+
+  s_err_lbl = ui_create_cn_label(s_card, "", th->danger, false);
+  lv_obj_set_width(s_err_lbl, 180);
+  lv_label_set_long_mode(s_err_lbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_pos(s_err_lbl, 60, 78);
+  lv_obj_add_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+
+  // Controls row: Prev, Play/Pause, Next
+  s_btn_prev = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_prev, th->card_alt, th->text, 22);
+  lv_obj_set_size(s_btn_prev, 56, 44);
+  lv_obj_set_pos(s_btn_prev, 12, 108);
+  lv_obj_add_event_cb(s_btn_prev, prev_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_prev_icon = ui_create_icon_label(s_btn_prev, LV_SYMBOL_PREV, th->text, false);
+  lv_obj_center(s_btn_prev_icon);
+
+  s_btn_play = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_play, th->primary, lv_color_white(), 24);
+  lv_obj_set_size(s_btn_play, 72, 48);
+  lv_obj_set_pos(s_btn_play, 84, 106);
+  lv_obj_add_event_cb(s_btn_play, play_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_play_icon = ui_create_icon_label(s_btn_play, LV_SYMBOL_PLAY, lv_color_white(), false);
+  lv_obj_center(s_btn_play_icon);
+
+  s_btn_next = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_next, th->card_alt, th->text, 22);
+  lv_obj_set_size(s_btn_next, 56, 44);
+  lv_obj_set_pos(s_btn_next, 172, 108);
+  lv_obj_add_event_cb(s_btn_next, next_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_next_icon = ui_create_icon_label(s_btn_next, LV_SYMBOL_NEXT, th->text, false);
+  lv_obj_center(s_btn_next_icon);
+
+  // Volume row: - / bar / +
+  s_btn_vdown = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_vdown, th->card_alt, th->text, 12);
+  lv_obj_set_size(s_btn_vdown, 36, 32);
+  lv_obj_set_pos(s_btn_vdown, 0, 168);
+  lv_obj_add_event_cb(s_btn_vdown, vdown_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_vdown_icon = ui_create_icon_label(s_btn_vdown, LV_SYMBOL_MINUS, th->text, true);
+  lv_obj_center(s_btn_vdown_icon);
+
+  s_vol_bar = lv_bar_create(s_card);
+  lv_obj_set_size(s_vol_bar, 118, 10);
+  lv_obj_set_pos(s_vol_bar, 44, 179);
+  lv_bar_set_range(s_vol_bar, 0, 100);
+  lv_bar_set_value(s_vol_bar, audio_hal_get_volume(), LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(s_vol_bar, th->card_alt, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_vol_bar, th->primary, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(s_vol_bar, 5, LV_PART_MAIN);
+  lv_obj_set_style_radius(s_vol_bar, 5, LV_PART_INDICATOR);
+
+  s_vol_lbl = ui_create_cn_label(s_card, "80%", th->text_muted, false);
+  lv_obj_set_pos(s_vol_lbl, 166, 173);
+
+  s_btn_vup = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_vup, th->card_alt, th->text, 12);
+  lv_obj_set_size(s_btn_vup, 36, 32);
+  lv_obj_set_pos(s_btn_vup, 204, 168);
+  lv_obj_add_event_cb(s_btn_vup, vup_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_vup_icon = ui_create_icon_label(s_btn_vup, LV_SYMBOL_PLUS, th->text, true);
+  lv_obj_center(s_btn_vup_icon);
+
+  // Return home (keeps playing in background)
+  s_btn_home = lv_btn_create(s_card);
+  ui_style_pill_btn(s_btn_home, th->card_alt, th->text, 12);
+  lv_obj_set_size(s_btn_home, 240, 34);
+  lv_obj_align(s_btn_home, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_add_event_cb(s_btn_home, home_cb, LV_EVENT_CLICKED, NULL);
+  s_btn_home_lbl = ui_create_cn_label(s_btn_home, "返回首页", th->text, false);
+  lv_obj_center(s_btn_home_lbl);
+
+  return s_scr;
+}
+
+void ui_music_apply_theme(bool night) {
+  if (!s_scr) return;
+  s_night = night;
+  const ui_theme_colors_t *th = ui_theme_get(night);
+
+  ui_style_screen(s_scr, th);
+  ui_style_card(s_card, th, 16);
+  lv_obj_set_style_text_color(s_title_lbl, th->text, 0);
+  lv_obj_set_style_text_color(s_artist_lbl, th->text_muted, 0);
+  lv_obj_set_style_text_color(s_time_lbl, th->text_muted, 0);
+  lv_obj_set_style_text_color(s_err_lbl, th->danger, 0);
+  lv_obj_set_style_bg_color(s_prog_bar, th->card_alt, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_prog_bar, th->primary, LV_PART_INDICATOR);
+
+  ui_style_pill_btn(s_btn_prev, th->card_alt, th->text, 22);
+  lv_obj_set_style_text_color(s_btn_prev_icon, th->text, 0);
+  ui_style_pill_btn(s_btn_play, th->primary, lv_color_white(), 24);
+  lv_obj_set_style_text_color(s_btn_play_icon, lv_color_white(), 0);
+  ui_style_pill_btn(s_btn_next, th->card_alt, th->text, 22);
+  lv_obj_set_style_text_color(s_btn_next_icon, th->text, 0);
+
+  ui_style_pill_btn(s_btn_vdown, th->card_alt, th->text, 12);
+  lv_obj_set_style_text_color(s_btn_vdown_icon, th->text, 0);
+  ui_style_pill_btn(s_btn_vup, th->card_alt, th->text, 12);
+  lv_obj_set_style_text_color(s_btn_vup_icon, th->text, 0);
+  lv_obj_set_style_bg_color(s_vol_bar, th->card_alt, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_vol_bar, th->primary, LV_PART_INDICATOR);
+  lv_obj_set_style_text_color(s_vol_lbl, th->text_muted, 0);
+
+  ui_style_pill_btn(s_btn_home, th->card_alt, th->text, 12);
+  lv_obj_set_style_text_color(s_btn_home_lbl, th->text, 0);
+
+  if (s_lulu) ui_lulu_set_night(s_lulu, night);
+}
+
+void ui_music_refresh(void) {
+  if (!s_scr) return;
+  music_info_t info;
+  music_get_info(&info);
+  const char *url = music_current_url();
+  bool has_track = (url && url[0] != '\0') || info.title[0] != '\0' || info.playing;
+
+  if (!has_track) {
+    lv_label_set_text(s_title_lbl, "无播放记录");
+    lv_label_set_text(s_artist_lbl, "");
+  } else {
+    lv_label_set_text(s_title_lbl, info.title[0] ? info.title : "正在播放");
+    lv_label_set_text(s_artist_lbl, info.artist[0] ? info.artist : "未知歌手");
+  }
+
+  char ebuf[16], tbuf[16], line[40];
+  fmt_mmss(info.elapsed_sec, ebuf, sizeof(ebuf));
+  if (info.duration_sec > 0) {
+    fmt_mmss(info.duration_sec, tbuf, sizeof(tbuf));
+    snprintf(line, sizeof(line), "%s/%s", ebuf, tbuf);
+    uint32_t pct = (info.elapsed_sec * 100U) / info.duration_sec;
+    if (pct > 100U) pct = 100U;
+    lv_bar_set_value(s_prog_bar, (int32_t)pct, LV_ANIM_OFF);
+    lv_obj_clear_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    snprintf(line, sizeof(line), "%s", ebuf);
+    lv_obj_add_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+  }
+  lv_label_set_text(s_time_lbl, line);
+
+  if (info.err[0]) {
+    lv_label_set_text(s_err_lbl, "播放失败，请重试");
+    lv_obj_clear_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+  }
+
+  lv_label_set_text(s_btn_play_icon, (info.playing && !info.paused) ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+
+  if (info.can_prev) lv_obj_clear_state(s_btn_prev, LV_STATE_DISABLED);
+  else lv_obj_add_state(s_btn_prev, LV_STATE_DISABLED);
+  lv_obj_set_style_opa(s_btn_prev, info.can_prev ? LV_OPA_COVER : LV_OPA_40, 0);
+
+  if (info.can_next) lv_obj_clear_state(s_btn_next, LV_STATE_DISABLED);
+  else lv_obj_add_state(s_btn_next, LV_STATE_DISABLED);
+  lv_obj_set_style_opa(s_btn_next, info.can_next ? LV_OPA_COVER : LV_OPA_40, 0);
+
+  int vol = audio_hal_get_volume();
+  if (vol < 0) vol = 0;
+  if (vol > 100) vol = 100;
+  lv_bar_set_value(s_vol_bar, vol, LV_ANIM_OFF);
+  char vb[16];
+  snprintf(vb, sizeof(vb), "%d%%", vol);
+  lv_label_set_text(s_vol_lbl, vb);
+
+  if (s_lulu) {
+    ui_lulu_set_base_mood(s_lulu, (info.playing && !info.paused) ? LULU_MOOD_MUSIC : (s_night ? LULU_MOOD_SLEEP : LULU_MOOD_IDLE));
+  }
+}

@@ -6,3 +6,5 @@ dependencies:
   espressif/esp-sr: "^2.0.0"
   # Official lightweight MP3 decoder for edge-tts replies from voice-gateway.
   espressif/esp_audio_codec: "^2.2.0"
+  # LVGL 8.4 lightweight UI framework for 480x320 ST7796U landscape display.
+  lvgl/lvgl: "^8.4.0"

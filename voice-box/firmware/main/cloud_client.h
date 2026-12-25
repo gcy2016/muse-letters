@@ -10,17 +10,26 @@
 extern "C" {
 #endif
 
-// Starts the cloud task.  It waits for a STA uplink and a provisioned token,
-// then keeps a WSS connection to CONFIG_RELAY_CLOUD_HOST:PORT/box with
-// exponential-backoff reconnects and an application heartbeat.
+// Optional hook for two-step OTA confirmation dialog (unused when
+// CONFIG_VOICE_OTA_CONFIRM_DIALOG is n, default direct update).
+typedef void (*cloud_ota_offer_cb_t)(const char *url, const char *version, bool force);
+
 esp_err_t cloud_start(void);
 
 bool cloud_connected(void);
 bool cloud_configured(void);
 
 // Ask the relay (over the live uplink) to push the latest firmware.
-// Returns false when the uplink is down.
 bool cloud_request_update(void);
+
+// Optional standby hook for two-step OTA confirmation.
+void cloud_set_ota_offer_cb(cloud_ota_offer_cb_t cb);
+esp_err_t cloud_confirm_pending_ota(void);
+void cloud_cancel_pending_ota(void);
+
+// Report message read receipt / miss-you event over live WSS link.
+bool cloud_send_msg_read(const char *msg_id);
+bool cloud_send_miss_you(void);
 
 // Token handling (NVS only, never logged).
 esp_err_t cloud_set_token(const char *token);

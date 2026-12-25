@@ -47,6 +47,10 @@ typedef struct {
 static history_item_t s_history[MAX_HISTORY_ITEMS];
 static size_t s_history_count;
 static int64_t s_last_turn_ms;
+static volatile bool s_ask_abort = false;
+
+void voice_gateway_abort_ask(void) { s_ask_abort = true; }
+void voice_gateway_clear_abort(void) { s_ask_abort = false; }
 
 typedef struct {
   char *buf;
@@ -96,6 +100,9 @@ static bool resp_buf_append(resp_buf_t *rb, const char *data, size_t n) {
 }
 
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
+  if (s_ask_abort) {
+    return ESP_ERR_INVALID_STATE;
+  }
   resp_buf_t *rb = (resp_buf_t *)evt->user_data;
   if (evt->event_id == HTTP_EVENT_ON_DATA && rb != NULL &&
       evt->data != NULL && evt->data_len > 0) {
@@ -250,6 +257,9 @@ static esp_err_t voice_gateway_stt_legacy(const int16_t *pcm,
     ESP_LOGW(TAG, "X-Voice-Token not provisioned");
     return ESP_ERR_INVALID_STATE;
   }
+  if (s_ask_abort) {
+    return ESP_ERR_INVALID_STATE;
+  }
 
   static const char *k_boundary = "----ESP32VoiceBoundary7MA4YWxkTrZu0gW";
   char part_head[192];
@@ -297,6 +307,10 @@ static esp_err_t voice_gateway_stt_legacy(const int16_t *pcm,
       do_https_post(url, ctype, body, total_len, 30000, &status, &resp);
   free(body);
 
+  if (s_ask_abort) {
+    resp_buf_free(&resp);
+    return ESP_ERR_INVALID_STATE;
+  }
   if (err != ESP_OK) {
     resp_buf_free(&resp);
     return err;
@@ -597,7 +611,8 @@ static void stt_stream_task(void *arg) {
           size_t sent_samples = 0;
           for (;;) {
             xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
-            aborted = s_stt_sess.abort_requested || (s_stt_sess.id != my_id);
+            aborted = s_stt_sess.abort_requested || s_ask_abort ||
+                      (s_stt_sess.id != my_id);
             bool fin = s_stt_sess.input_finished;
             size_t avail = s_stt_sess.avail_samples;
             xSemaphoreGive(s_stt_mutex);
@@ -658,8 +673,8 @@ static void stt_stream_task(void *arg) {
                 while (!nd.saw_final && !nd.bad_format &&
                        !nd.server_err_frame) {
                   xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
-                  aborted =
-                      s_stt_sess.abort_requested || (s_stt_sess.id != my_id);
+                  aborted = s_stt_sess.abort_requested || s_ask_abort ||
+                            (s_stt_sess.id != my_id);
                   xSemaphoreGive(s_stt_mutex);
                   if (aborted) {
                     break;
@@ -778,22 +793,29 @@ void voice_gateway_stt_stream_abort(void) {
     xSemaphoreGive(s_stt_mutex);
     return;
   }
+  uint32_t my_id = s_stt_sess.id;
   s_stt_sess.abort_requested = true;
   bool wait_worker = s_stt_sess.worker_busy;
   xSemaphoreGive(s_stt_mutex);
 
-  if (wait_worker) {
+  while (wait_worker) {
     xSemaphoreGive(s_stt_wake_sem);
-    xSemaphoreTake(s_stt_done_sem, portMAX_DELAY);
-  } else {
-    xSemaphoreTake(s_stt_done_sem, 0);
+    if (xSemaphoreTake(s_stt_done_sem, pdMS_TO_TICKS(50)) == pdTRUE) {
+      xSemaphoreGive(s_stt_done_sem);
+      break;
+    }
+    xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
+    wait_worker = (s_stt_sess.id == my_id && s_stt_sess.worker_busy);
+    xSemaphoreGive(s_stt_mutex);
   }
 
   xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
-  free(s_stt_sess.final_text);
-  s_stt_sess.final_text = NULL;
-  s_stt_sess.active = false;
-  s_stt_sess.worker_busy = false;
+  if (s_stt_sess.id == my_id) {
+    free(s_stt_sess.final_text);
+    s_stt_sess.final_text = NULL;
+    s_stt_sess.active = false;
+    s_stt_sess.worker_busy = false;
+  }
   xSemaphoreGive(s_stt_mutex);
 }
 
@@ -869,6 +891,9 @@ esp_err_t voice_gateway_stt(const int16_t *pcm, size_t sample_count,
     ESP_LOGW(TAG, "X-Voice-Token not provisioned");
     return ESP_ERR_INVALID_STATE;
   }
+  if (s_ask_abort) {
+    return ESP_ERR_INVALID_STATE;
+  }
 
   if (!s_stt_worker_ready && voice_gateway_stt_init() != ESP_OK) {
     ESP_LOGW(TAG, "stream /stt worker unavailable; using legacy /stt");
@@ -897,7 +922,9 @@ esp_err_t voice_gateway_stt(const int16_t *pcm, size_t sample_count,
 
   int64_t t_finish_ms = esp_timer_get_time() / 1000;
   bool wait_worker = false;
+  uint32_t my_id = 0;
   xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
+  my_id = s_stt_sess.id;
   s_stt_sess.avail_samples = sample_count;
   s_stt_sess.input_finished = true;
   s_stt_sess.t_finish_ms = t_finish_ms;
@@ -905,24 +932,58 @@ esp_err_t voice_gateway_stt(const int16_t *pcm, size_t sample_count,
   xSemaphoreGive(s_stt_mutex);
 
   bool wait_timed_out = false;
+  bool aborted = s_ask_abort;
   if (wait_worker) {
+    int64_t wait_deadline =
+        (esp_timer_get_time() / 1000) + STT_STREAM_FINISH_WAIT_MS;
     xSemaphoreGive(s_stt_wake_sem);
-    if (xSemaphoreTake(s_stt_done_sem,
-                       pdMS_TO_TICKS(STT_STREAM_FINISH_WAIT_MS)) != pdTRUE) {
-      wait_timed_out = true;
+    for (;;) {
+      if (s_ask_abort) {
+        aborted = true;
+        break;
+      }
+      if (xSemaphoreTake(s_stt_done_sem, pdMS_TO_TICKS(50)) == pdTRUE) {
+        xSemaphoreGive(s_stt_done_sem);
+        break;
+      }
+      xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
+      bool still_busy = (s_stt_sess.id == my_id && s_stt_sess.worker_busy);
+      bool req_abort = (s_stt_sess.id == my_id && s_stt_sess.abort_requested);
+      xSemaphoreGive(s_stt_mutex);
+      if (req_abort) {
+        aborted = true;
+        break;
+      }
+      if (!still_busy) {
+        break;
+      }
+      if ((esp_timer_get_time() / 1000) >= wait_deadline) {
+        wait_timed_out = true;
+        break;
+      }
     }
   } else {
     xSemaphoreTake(s_stt_done_sem, 0);
   }
 
+  if (aborted || s_ask_abort) {
+    ESP_LOGI(TAG, "stream /stt aborted by user");
+    voice_gateway_stt_stream_abort();
+    return ESP_ERR_INVALID_STATE;
+  }
+
   if (wait_timed_out) {
     ESP_LOGW(TAG, "stream /stt finish wait timeout; aborting stream");
     voice_gateway_stt_stream_abort();
+    if (s_ask_abort) {
+      return ESP_ERR_INVALID_STATE;
+    }
     return voice_gateway_stt_legacy(pcm, sample_count, sample_rate, out_text,
                                     out_text_len);
   }
 
   xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
+  bool sess_aborted = s_stt_sess.abort_requested;
   esp_err_t open_err = s_stt_sess.open_err;
   int http_status = s_stt_sess.http_status;
   bool write_err = s_stt_sess.write_err;
@@ -940,6 +1001,11 @@ esp_err_t voice_gateway_stt(const int16_t *pcm, size_t sample_count,
   s_stt_sess.active = false;
   s_stt_sess.worker_busy = false;
   xSemaphoreGive(s_stt_mutex);
+
+  if (sess_aborted || s_ask_abort) {
+    free(final_text);
+    return ESP_ERR_INVALID_STATE;
+  }
 
   bool empty_text = is_blank_str(final_text);
   bool stream_ok = (open_err == ESP_OK && !write_err && !read_err &&
@@ -1029,6 +1095,7 @@ uint32_t voice_gateway_clear_audio_queue(QueueHandle_t audio_queue,
   size_t bytes = 0;
   voice_audio_chunk_t pending;
   while (xQueueReceive(audio_queue, &pending, 0) == pdTRUE) {
+    free(pending.sentence_text);
     if (pending.mp3_data != NULL) {
       bytes += pending.mp3_len;
       free(pending.mp3_data);
@@ -1052,6 +1119,7 @@ typedef struct {
   bool parse_error;
   bool stream_error;
   bool saw_done;
+  bool filtered_noise;
   bool history_updated;
   bool first_chunk_logged;
   uint32_t enqueued_chunks;
@@ -1164,14 +1232,33 @@ static void stream_handle_ndjson_line(stream_ask_ctx_t *st, char *raw_line) {
       uint8_t *mp3 = NULL;
       size_t dec_len = 0;
       if (decode_b64_mp3(jb64->valuestring, &mp3, &dec_len)) {
+        const cJSON *jtext = cJSON_GetObjectItemCaseSensitive(root, "text");
+        char *sent_text = NULL;
+        if (cJSON_IsString(jtext) && jtext->valuestring != NULL &&
+            jtext->valuestring[0] != '\0') {
+          sent_text = strdup(jtext->valuestring);
+        }
         voice_audio_chunk_t chunk = {
             .mp3_data = mp3,
             .mp3_len = dec_len,
+            .sentence_text = sent_text,
             .seq = seq,
             .is_eof = false,
         };
-        if (xQueueSend(st->audio_queue, &chunk,
-                       pdMS_TO_TICKS(STREAM_QUEUE_SEND_TIMEOUT_MS)) == pdTRUE) {
+        bool queued = false;
+        int64_t deadline_ms =
+            (esp_timer_get_time() / 1000) + STREAM_QUEUE_SEND_TIMEOUT_MS;
+        while (!s_ask_abort) {
+          if (xQueueSend(st->audio_queue, &chunk, pdMS_TO_TICKS(100)) ==
+              pdTRUE) {
+            queued = true;
+            break;
+          }
+          if ((esp_timer_get_time() / 1000) >= deadline_ms) {
+            break;
+          }
+        }
+        if (queued) {
           st->enqueued_chunks++;
           st->total_mp3_bytes += dec_len;
           if (!st->first_chunk_logged) {
@@ -1184,14 +1271,24 @@ static void stream_handle_ndjson_line(stream_ask_ctx_t *st, char *raw_line) {
                      (unsigned)dec_len);
           }
         } else {
-          ESP_LOGE(TAG, "audio_queue send timeout on seq=%d", seq);
+          if (s_ask_abort) {
+            ESP_LOGI(TAG, "stream /ask aborted while queuing seq=%d", seq);
+          } else {
+            ESP_LOGE(TAG, "audio_queue send timeout on seq=%d", seq);
+          }
           free(mp3);
+          free(sent_text);
           st->stream_error = true;
         }
       }
     }
   } else if (strcmp(type, "done") == 0) {
     st->saw_done = true;
+    const cJSON *jlane = cJSON_GetObjectItemCaseSensitive(root, "lane");
+    if (cJSON_IsString(jlane) && jlane->valuestring != NULL &&
+        strcmp(jlane->valuestring, "filtered") == 0) {
+      st->filtered_noise = true;
+    }
     const cJSON *jrt = cJSON_GetObjectItemCaseSensitive(root, "reply_text");
     if (cJSON_IsString(jrt) && jrt->valuestring != NULL) {
       free(st->reply_text);
@@ -1217,6 +1314,11 @@ static void stream_handle_ndjson_line(stream_ask_ctx_t *st, char *raw_line) {
 static esp_err_t http_stream_event_handler(esp_http_client_event_t *evt) {
   stream_ask_ctx_t *st = (stream_ask_ctx_t *)evt->user_data;
   if (st == NULL) return ESP_OK;
+
+  if (s_ask_abort) {
+    st->stream_error = true;
+    return ESP_ERR_INVALID_STATE;
+  }
 
   if (evt->event_id == HTTP_EVENT_ON_HEADER) {
     if (evt->header_key != NULL && evt->header_value != NULL &&
@@ -1280,6 +1382,10 @@ static esp_err_t http_stream_event_handler(esp_http_client_event_t *evt) {
       p = nl + 1;
       rem -= (seg_len + 1);
 
+      if (s_ask_abort) {
+        st->stream_error = true;
+        return ESP_ERR_INVALID_STATE;
+      }
       if (st->not_ndjson || st->parse_error || st->stream_error ||
           st->saw_done) {
         break;
@@ -1292,6 +1398,9 @@ static esp_err_t http_stream_event_handler(esp_http_client_event_t *evt) {
 static esp_err_t voice_gateway_ask_legacy(const char *user_text,
                                           QueueHandle_t audio_queue,
                                           voice_ask_reply_t *out) {
+  if (s_ask_abort) {
+    return ESP_ERR_INVALID_STATE;
+  }
   char *req_str = build_ask_request_json(user_text, false);
   if (req_str == NULL) return ESP_ERR_NO_MEM;
 
@@ -1306,6 +1415,10 @@ static esp_err_t voice_gateway_ask_legacy(const char *user_text,
                     &resp);
   free(req_str);
 
+  if (s_ask_abort) {
+    resp_buf_free(&resp);
+    return ESP_ERR_INVALID_STATE;
+  }
   if (err != ESP_OK) {
     resp_buf_free(&resp);
     return err;
@@ -1321,7 +1434,12 @@ static esp_err_t voice_gateway_ask_legacy(const char *user_text,
   const cJSON *rt = cJSON_GetObjectItemCaseSensitive(root, "reply_text");
   const cJSON *tok = cJSON_GetObjectItemCaseSensitive(root, "tts_ok");
   const cJSON *b64 = cJSON_GetObjectItemCaseSensitive(root, "audio_b64");
+  const cJSON *jlane = cJSON_GetObjectItemCaseSensitive(root, "lane");
 
+  if (cJSON_IsString(jlane) && jlane->valuestring != NULL &&
+      strcmp(jlane->valuestring, "filtered") == 0) {
+    out->filtered_noise = true;
+  }
   if (cJSON_IsString(rt) && rt->valuestring != NULL) {
     out->reply_text = strdup(rt->valuestring);
   }
@@ -1334,20 +1452,45 @@ static esp_err_t voice_gateway_ask_legacy(const char *user_text,
     size_t dec_len = 0;
     if (decode_b64_mp3(b64->valuestring, &mp3, &dec_len)) {
       if (audio_queue != NULL) {
+        char *sent_text = NULL;
+        if (out->reply_text != NULL && out->reply_text[0] != '\0') {
+          sent_text = strdup(out->reply_text);
+        }
         voice_audio_chunk_t chunk = {
             .mp3_data = mp3,
             .mp3_len = dec_len,
+            .sentence_text = sent_text,
             .seq = 0,
             .is_eof = false,
         };
-        if (xQueueSend(audio_queue, &chunk,
-                       pdMS_TO_TICKS(STREAM_QUEUE_SEND_TIMEOUT_MS)) == pdTRUE) {
+        bool queued = false;
+        int64_t deadline_ms =
+            (esp_timer_get_time() / 1000) + STREAM_QUEUE_SEND_TIMEOUT_MS;
+        while (!s_ask_abort) {
+          if (xQueueSend(audio_queue, &chunk, pdMS_TO_TICKS(100)) == pdTRUE) {
+            queued = true;
+            break;
+          }
+          if ((esp_timer_get_time() / 1000) >= deadline_ms) {
+            break;
+          }
+        }
+        if (queued) {
           out->mp3_data = NULL;
           out->mp3_len = dec_len;
           out->chunks = 1;
         } else {
+          if (s_ask_abort) {
+            ESP_LOGI(TAG, "legacy /ask aborted while queuing chunk");
+            free(mp3);
+            free(sent_text);
+            cJSON_Delete(root);
+            voice_gateway_free_reply(out);
+            return ESP_ERR_INVALID_STATE;
+          }
           ESP_LOGE(TAG, "audio_queue send timeout on legacy /ask");
           free(mp3);
+          free(sent_text);
           out->tts_ok = false;
         }
       } else {
@@ -1378,6 +1521,9 @@ esp_err_t voice_gateway_ask(const char *user_text, QueueHandle_t audio_queue,
   }
   memset(out, 0, sizeof(*out));
   if (!voice_config_has_token()) {
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (s_ask_abort) {
     return ESP_ERR_INVALID_STATE;
   }
 
@@ -1424,6 +1570,13 @@ esp_err_t voice_gateway_ask(const char *user_text, QueueHandle_t audio_queue,
   esp_http_client_cleanup(client);
   free(req_str);
 
+  if (s_ask_abort) {
+    voice_gateway_clear_audio_queue(audio_queue, NULL);
+    stream_ctx_cleanup(&st);
+    ESP_LOGI(TAG, "stream /ask aborted by user");
+    return ESP_ERR_INVALID_STATE;
+  }
+
   if (status == 200 && !st.not_ndjson && !st.parse_error && !st.stream_error &&
       !st.saw_done && st.line_len > 0 && st.line_buf != NULL) {
     stream_handle_ndjson_line(&st, st.line_buf);
@@ -1439,6 +1592,7 @@ esp_err_t voice_gateway_ask(const char *user_text, QueueHandle_t audio_queue,
     out->chunks = st.enqueued_chunks;
     out->streamed = true;
     out->tts_ok = (st.enqueued_chunks > 0);
+    out->filtered_noise = st.filtered_noise;
     stream_ctx_cleanup(&st);
     return ESP_OK;
   }

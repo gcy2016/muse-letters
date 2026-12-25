@@ -1,6 +1,6 @@
-// Headless voice terminal state machine:
-// Wake detection ("你好噜噜" via ESP-SR AFE + MultiNet) -> Record (VAD) ->
-// voice-gateway (/stt -> /ask) -> MP3 playback -> return to IDLE.
+// Voice terminal state machine:
+// Wake detection ("你好小噜" via ESP-SR AFE + MultiNet) -> Record (VAD) ->
+// voice-gateway (/stt -> /ask) -> MP3 playback -> 5s follow-up -> return to IDLE.
 #pragma once
 
 #include <stdbool.h>
@@ -21,6 +21,29 @@ typedef enum {
   VOICE_STATE_ERROR,
 } voice_state_t;
 
+typedef enum {
+  VOICE_ERR_NONE = 0,
+  VOICE_ERR_WIFI_OFF,
+  VOICE_ERR_GW_OFFLINE,
+  VOICE_ERR_MIC_FAIL,
+  VOICE_ERR_NO_HEAR,
+  VOICE_ERR_TIMEOUT,
+  VOICE_ERR_TTS_FAIL,
+} voice_err_t;
+
+typedef enum {
+  VOICE_UI_EVT_IDLE = 0,
+  VOICE_UI_EVT_WAKE,        // "我在～"
+  VOICE_UI_EVT_LISTENING,   // level 0..100 for wave animation
+  VOICE_UI_EVT_THINKING,    // text = STT transcript
+  VOICE_UI_EVT_SPEAKING,    // text = current sentence subtitle
+  VOICE_UI_EVT_FOLLOWUP,    // level = countdown seconds remaining (5..1)
+  VOICE_UI_EVT_ERROR,       // err = VOICE_ERR_*
+} voice_ui_evt_t;
+
+typedef void (*voice_ui_cb_t)(voice_ui_evt_t evt, voice_err_t err, int level,
+                              const char *text);
+
 typedef struct {
   voice_state_t state;
   bool sr_ready;
@@ -36,11 +59,21 @@ esp_err_t voice_app_start(void);
 void voice_app_get_status(voice_status_t *out);
 const char *voice_state_name(voice_state_t st);
 
-// Request a local speaker confirmation tone after a remote WoL trigger.
-// Safe to call from any task; played by voice_task when IDLE with mic paused.
+// Register UI callback (called from voice tasks; implementation must be non-blocking).
+void voice_app_set_ui_cb(voice_ui_cb_t cb);
+
+// UI-triggered manual listen (screen mic button).
+// When persistent mic mute is enabled, grants a single-turn temporary unmute.
+void voice_app_trigger_listen(void);
+
+// UI-triggered immediate stop/exit (cancels recording, HTTP stream, and MP3 playback).
+void voice_app_stop_turn(void);
+
+// Apply persistent mic mute flag immediately (called when user toggles settings).
+void voice_app_set_mic_muted(bool muted);
+
 void voice_app_notify_wol_tone(bool ok);
 
-// Forensic mic capture statistics across the captured window.
 typedef struct {
   uint32_t sample_count;
   int32_t gain_shift;
@@ -53,9 +86,6 @@ typedef struct {
   uint32_t raw_zero_cnt;
 } mic_dump_stats_t;
 
-// Tap the live int16 PCM stream that feed_task feeds into AFE (without opening
-// a separate I2S read or pausing/interrupting the voice pipeline) and capture
-// `target_samples` into `pcm_out`, along with pre-shift raw int32 & int16 stats.
 esp_err_t voice_app_capture_mic_dump(int16_t *pcm_out, size_t target_samples,
                                      mic_dump_stats_t *stats_out,
                                      uint32_t timeout_ms);

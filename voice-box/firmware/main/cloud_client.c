@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_event.h"
@@ -35,6 +36,7 @@
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "audio_hal.h"
+#include "box_sync.h"
 #include "nvs.h"
 #include "ota_update.h"
 #include "voice_app.h"
@@ -47,7 +49,7 @@ static const char *TAG = "cloud";
 #define CLOUD_NVS_NS "relay_cloud"
 #define CLOUD_NVS_TOKEN "token"
 #define TX_QUEUE_LEN 48
-#define RX_LINE_MAX 512
+#define RX_LINE_MAX 1024
 #define HB_INTERVAL_MS 20000
 #define RX_TIMEOUT_MS 75000
 #define STATUS_INTERVAL_MS 30000
@@ -92,6 +94,10 @@ static volatile uint32_t s_rx_unknown;
 static volatile uint32_t s_tx_dropped;
 static char s_token[129];
 static char s_box_id[24];
+static portMUX_TYPE s_ota_mux = portMUX_INITIALIZER_UNLOCKED;
+static cloud_ota_offer_cb_t s_ota_offer_cb;
+static ota_job_t s_pending_ota;
+static bool s_has_pending_ota;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -181,6 +187,89 @@ bool cloud_request_update(void) {
   // uplink; the normal pushed-update path takes it from there.
   static const char k_check[] = "{\"type\":\"check_update\"}";
   return send_text(k_check, sizeof(k_check) - 1);
+}
+
+bool cloud_send_msg_read(const char *msg_id) {
+  if (msg_id == NULL || msg_id[0] == '\0' || !s_connected) {
+    return false;
+  }
+  cJSON *root = cJSON_CreateObject();
+  if (root == NULL) return false;
+  cJSON_AddStringToObject(root, "type", "msg_read");
+  cJSON_AddStringToObject(root, "id", msg_id);
+  char *msg = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (msg == NULL) return false;
+  bool ok = enqueue_text(msg, strlen(msg));
+  free(msg);
+  return ok;
+}
+
+bool cloud_send_miss_you(void) {
+  if (!s_connected) return false;
+  cJSON *root = cJSON_CreateObject();
+  if (root == NULL) return false;
+  cJSON_AddStringToObject(root, "type", "miss_you");
+  cJSON_AddStringToObject(root, "box", s_box_id);
+  char *msg = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (msg == NULL) return false;
+  bool ok = enqueue_text(msg, strlen(msg));
+  free(msg);
+  return ok;
+}
+
+void cloud_set_ota_offer_cb(cloud_ota_offer_cb_t cb) {
+  portENTER_CRITICAL(&s_ota_mux);
+  s_ota_offer_cb = cb;
+  portEXIT_CRITICAL(&s_ota_mux);
+}
+
+static void send_ota_result(bool ok, const char *version, const char *error,
+                            const char *state);
+static void ota_task(void *arg);
+
+esp_err_t cloud_confirm_pending_ota(void) {
+  ota_job_t pending;
+  bool have = false;
+  portENTER_CRITICAL(&s_ota_mux);
+  if (s_has_pending_ota) {
+    pending = s_pending_ota;
+    s_has_pending_ota = false;
+    have = true;
+  }
+  portEXIT_CRITICAL(&s_ota_mux);
+  if (!have) return ESP_ERR_NOT_FOUND;
+
+  ota_job_t *job = calloc(1, sizeof(*job));
+  if (job == NULL) {
+    send_ota_result(false, pending.version, "out of memory", "rejected");
+    return ESP_ERR_NO_MEM;
+  }
+  *job = pending;
+  send_ota_result(true, job->version, "", "downloading");
+  if (xTaskCreate(ota_task, "ota", 8192, job, 5, NULL) != pdPASS) {
+    free(job);
+    send_ota_result(false, pending.version, "task create failed", "rejected");
+    return ESP_ERR_NO_MEM;
+  }
+  return ESP_OK;
+}
+
+void cloud_cancel_pending_ota(void) {
+  char ver[24] = "";
+  bool had = false;
+  portENTER_CRITICAL(&s_ota_mux);
+  if (s_has_pending_ota) {
+    strlcpy(ver, s_pending_ota.version, sizeof(ver));
+    s_has_pending_ota = false;
+    memset(&s_pending_ota, 0, sizeof(s_pending_ota));
+    had = true;
+  }
+  portEXIT_CRITICAL(&s_ota_mux);
+  if (had) {
+    send_ota_result(false, ver, "user cancelled", "cancelled");
+  }
 }
 
 static void json_escape_str(const char *src, char *dst, size_t dst_size);
@@ -536,6 +625,22 @@ static void handle_text(const char *data, size_t len) {
         strlcpy(job->url, url, sizeof(job->url));
         strlcpy(job->version, ver, sizeof(job->version));
         job->force = force;
+#if CONFIG_VOICE_OTA_CONFIRM_DIALOG
+        cloud_ota_offer_cb_t cb = NULL;
+        portENTER_CRITICAL(&s_ota_mux);
+        cb = s_ota_offer_cb;
+        if (cb != NULL) {
+          s_pending_ota = *job;
+          s_has_pending_ota = true;
+        }
+        portEXIT_CRITICAL(&s_ota_mux);
+        if (cb != NULL) {
+          free(job);
+          send_ota_result(true, ver, "", "awaiting_confirm");
+          cb(url, ver, force);
+          return;
+        }
+#endif
         send_ota_result(true, ver, "", "downloading");
         if (xTaskCreate(ota_task, "ota", 8192, job, 5, NULL) != pdPASS) {
           free(job);
@@ -599,10 +704,25 @@ static void handle_text(const char *data, size_t len) {
         if (cJSON_IsString(cmd) && cmd->valuestring != NULL &&
             strcmp(cmd->valuestring, "play") == 0) {
           const cJSON *jurl = cJSON_GetObjectItemCaseSensitive(root, "url");
+          const cJSON *jtitle = cJSON_GetObjectItemCaseSensitive(root, "title");
+          const cJSON *jartist =
+              cJSON_GetObjectItemCaseSensitive(root, "artist");
+          const cJSON *jdur = cJSON_GetObjectItemCaseSensitive(root, "dur");
           if (cJSON_IsString(jurl) && jurl->valuestring != NULL &&
               (strncmp(jurl->valuestring, "https://", 8) == 0 ||
                strncmp(jurl->valuestring, "http://", 7) == 0)) {
-            esp_err_t err = music_play_url(jurl->valuestring);
+            const char *title = (cJSON_IsString(jtitle) && jtitle->valuestring)
+                                    ? jtitle->valuestring
+                                    : NULL;
+            const char *artist =
+                (cJSON_IsString(jartist) && jartist->valuestring)
+                    ? jartist->valuestring
+                    : NULL;
+            uint32_t dur = (cJSON_IsNumber(jdur) && jdur->valueint > 0)
+                               ? (uint32_t)jdur->valueint
+                               : 0;
+            esp_err_t err =
+                music_play_track(jurl->valuestring, title, artist, dur);
             send_play_result("play_result", id, err == ESP_OK,
                              err == ESP_OK ? "" : esp_err_to_name(err));
           } else {
@@ -650,6 +770,61 @@ static void handle_text(const char *data, size_t len) {
             send_mic_dump_error(job->id, "task_create_failed");
             free(job);
           }
+          cJSON_Delete(root);
+          return;
+        }
+        cJSON_Delete(root);
+      }
+      return;
+    }
+    if (strstr(body, "\"type\":\"msg\"") != NULL ||
+        strstr(body, "\"type\": \"msg\"") != NULL) {
+      cJSON *root = cJSON_Parse(body);
+      if (root != NULL) {
+        const cJSON *jtype = cJSON_GetObjectItemCaseSensitive(root, "type");
+        if (cJSON_IsString(jtype) && jtype->valuestring != NULL &&
+            strcmp(jtype->valuestring, "msg") == 0) {
+          box_message_t *m = calloc(1, sizeof(*m));
+          if (m == NULL) {
+            cJSON_Delete(root);
+            return;
+          }
+          const cJSON *jid = cJSON_GetObjectItemCaseSensitive(root, "id");
+          const cJSON *jsender =
+              cJSON_GetObjectItemCaseSensitive(root, "sender");
+          const cJSON *jtext = cJSON_GetObjectItemCaseSensitive(root, "text");
+          const cJSON *jmtype =
+              cJSON_GetObjectItemCaseSensitive(root, "msg_type");
+          const cJSON *jvurl =
+              cJSON_GetObjectItemCaseSensitive(root, "voice_url");
+          const cJSON *jvdur =
+              cJSON_GetObjectItemCaseSensitive(root, "voice_dur_sec");
+          const cJSON *jts =
+              cJSON_GetObjectItemCaseSensitive(root, "ts_epoch");
+
+          if (cJSON_IsString(jid) && jid->valuestring)
+            strlcpy(m->id, jid->valuestring, sizeof(m->id));
+          if (cJSON_IsString(jsender) && jsender->valuestring)
+            strlcpy(m->sender, jsender->valuestring, sizeof(m->sender));
+          if (cJSON_IsString(jtext) && jtext->valuestring)
+            strlcpy(m->text, jtext->valuestring, sizeof(m->text));
+          if (cJSON_IsString(jvurl) && jvurl->valuestring)
+            strlcpy(m->voice_url, jvurl->valuestring, sizeof(m->voice_url));
+          if (cJSON_IsNumber(jvdur) && jvdur->valueint > 0)
+            m->voice_dur_sec = (uint16_t)jvdur->valueint;
+          if (cJSON_IsNumber(jmtype)) {
+            m->type = (uint8_t)jmtype->valueint;
+          } else if (cJSON_IsString(jmtype) && jmtype->valuestring &&
+                     strcasecmp(jmtype->valuestring, "voice") == 0) {
+            m->type = BOX_MSG_VOICE;
+          } else if (m->voice_url[0] != '\0' && m->text[0] == '\0') {
+            m->type = BOX_MSG_VOICE;
+          }
+          if (cJSON_IsNumber(jts)) m->ts_epoch = (int64_t)jts->valuedouble;
+
+          bool is_dup = false;
+          (void)box_inbox_add(m, &is_dup);
+          free(m);
           cJSON_Delete(root);
           return;
         }
@@ -750,7 +925,7 @@ static bool connect_once(void) {
       .network_timeout_ms = 10000,
       .ping_interval_sec = 0,
       .buffer_size = 1024,
-      .task_stack = 6144,
+      .task_stack = 8192,
   };
   // The cloud endpoint is the server's public 443 (nginx reverse proxy),
   // whose Let's Encrypt IP certificate chains to a public root: verify
@@ -779,7 +954,9 @@ static void cloud_task(void *arg) {
   uint32_t backoff_ms = 2000;
 
   for (;;) {
-    if (!wifi_sta_up() || !cloud_has_token()) {
+    if (!wifi_sta_up() || !cloud_has_token() ||
+        CONFIG_RELAY_CLOUD_HOST[0] == '\0' ||
+        strcmp(CONFIG_RELAY_CLOUD_HOST, "RELAY_HOST_PLACEHOLDER") == 0) {
       vTaskDelay(pdMS_TO_TICKS(2000));
       continue;
     }
