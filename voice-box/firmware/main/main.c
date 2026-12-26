@@ -1,4 +1,4 @@
-// Voice-box firmware 1.4.0-voice entry point (ESP32-S3-N16R8, 480x320 LVGL UI V1.2).
+// Voice-box firmware 1.4.1-voice entry point (ESP32-S3-N16R8, 480x320 LVGL UI V1.2).
 #include <stdio.h>
 #include <string.h>
 
@@ -6,6 +6,7 @@
 #include "esp_check.h"
 #include "esp_chip_info.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -121,12 +122,21 @@ static void ota_confirm_task(void *arg) {
 }
 #endif
 
+static void log_mem(const char *stage) {
+  size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  size_t dma_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  ESP_LOGI(TAG, "mem[%s]: int_dma_free=%u int_dma_largest=%u psram_free=%u",
+           stage, (unsigned)dma_free, (unsigned)dma_largest, (unsigned)psram_free);
+}
+
 void app_main(void) {
   esp_chip_info_t chip;
   esp_chip_info(&chip);
   ESP_LOGI(TAG, "voice-box firmware %s, ESP-IDF %s, %d core(s)",
            ota_running_version(), esp_get_idf_version(), chip.cores);
   ESP_LOGI(TAG, "reset reason: %d", (int)esp_reset_reason());
+  log_mem("boot");
 
   ESP_ERROR_CHECK(nvs_init());
   box_prefs_init();
@@ -155,12 +165,14 @@ void app_main(void) {
   } else {
     ESP_LOGE(TAG, "screen_init failed");
   }
+  log_mem("after_ui");
 
 #if CONFIG_RELAY_STATUS_LED_GPIO >= 0
   status_led_init();
 #endif
 
   ESP_ERROR_CHECK(wifi_start());
+  log_mem("after_wifi");
 
   if (ws_server_start() != ESP_OK) {
     ESP_LOGE(TAG, "web server failed to start; continuing without it");
@@ -178,6 +190,7 @@ void app_main(void) {
   if (voice_app_start() != ESP_OK) {
     ESP_LOGE(TAG, "voice terminal failed to start; UI & base services still running");
   }
+  log_mem("after_voice");
 
   char ip[16] = "192.168.4.1";
   wifi_get_ap_ip(ip, sizeof(ip));

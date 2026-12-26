@@ -31,7 +31,7 @@ static const char *TAG = "screen";
 #define CONFIG_VOICE_LCD_INIT_SPI_MHZ 8
 #endif
 
-#define SCR_CHUNK_LINES 24
+#define SCR_CHUNK_LINES 12
 #define SCR_BUF_PIXELS  (SCREEN_W * SCR_CHUNK_LINES)
 
 #define BL_LEDC_MODE    LEDC_LOW_SPEED_MODE
@@ -41,12 +41,12 @@ static const char *TAG = "screen";
 #define BL_LEDC_RES     LEDC_TIMER_10_BIT
 #define BL_DUTY_MAX     ((1 << 10) - 1)
 
-static spi_device_handle_t s_spi_init;
-static spi_device_handle_t s_spi_px;
+static spi_device_handle_t s_spi;
+static int s_spi_err_cnt;
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_touch;
 static SemaphoreHandle_t s_scr_lock;
-static DMA_ATTR uint16_t s_tx_buf[SCREEN_W * 8];
+static DMA_ATTR uint16_t s_tx_buf[SCREEN_W * 2];
 static bool s_bl_ready;
 static int s_bl_pct = 80;
 static bool s_ledc_ok;
@@ -61,17 +61,25 @@ static void scr_unlock(void) {
   if (s_scr_lock != NULL) xSemaphoreGive(s_scr_lock);
 }
 
-static void cmd_on(spi_device_handle_t dev, uint8_t c) {
+static void spi_tx(spi_transaction_t *t, const char *op) {
+  esp_err_t err = spi_device_polling_transmit(s_spi, t);
+  if (err != ESP_OK) {
+    s_spi_err_cnt++;
+    ESP_LOGE(TAG, "spi tx fail (%s): %s", op, esp_err_to_name(err));
+  }
+}
+
+static void cmd(uint8_t c) {
   gpio_set_level(PIN_DC, 0);
   spi_transaction_t t = {
       .flags = SPI_TRANS_USE_TXDATA,
       .length = 8,
       .tx_data = {c, 0, 0, 0},
   };
-  spi_device_polling_transmit(dev, &t);
+  spi_tx(&t, "cmd");
 }
 
-static void dat_on(spi_device_handle_t dev, const uint8_t *d, int n) {
+static void dat(const uint8_t *d, int n) {
   if (!n || !d) return;
   gpio_set_level(PIN_DC, 1);
   if (n <= 4) {
@@ -80,39 +88,33 @@ static void dat_on(spi_device_handle_t dev, const uint8_t *d, int n) {
         .length = (size_t)n * 8,
     };
     memcpy(t.tx_data, d, (size_t)n);
-    spi_device_polling_transmit(dev, &t);
+    spi_tx(&t, "dat4");
   } else {
     spi_transaction_t t = {
         .length = (size_t)n * 8,
         .tx_buffer = d,
     };
-    spi_device_polling_transmit(dev, &t);
+    spi_tx(&t, "dat");
   }
 }
 
-static void cmd(uint8_t c) { cmd_on(s_spi_px, c); }
-static void dat(const uint8_t *d, int n) { dat_on(s_spi_px, d, n); }
-static void dat1_init(uint8_t d) { dat_on(s_spi_init, &d, 1); }
+static void dat1(uint8_t d) { dat(&d, 1); }
 
-static void window_on(spi_device_handle_t dev, int x, int y, int w, int h) {
+static void window(int x, int y, int w, int h) {
   uint8_t b[4];
-  cmd_on(dev, 0x2A);
+  cmd(0x2A);
   b[0] = (uint8_t)(x >> 8);
   b[1] = (uint8_t)x;
   b[2] = (uint8_t)((x + w - 1) >> 8);
   b[3] = (uint8_t)(x + w - 1);
-  dat_on(dev, b, 4);
-  cmd_on(dev, 0x2B);
+  dat(b, 4);
+  cmd(0x2B);
   b[0] = (uint8_t)(y >> 8);
   b[1] = (uint8_t)y;
   b[2] = (uint8_t)((y + h - 1) >> 8);
   b[3] = (uint8_t)(y + h - 1);
-  dat_on(dev, b, 4);
-  cmd_on(dev, 0x2C);
-}
-
-static void window(int x, int y, int w, int h) {
-  window_on(s_spi_px, x, y, w, h);
+  dat(b, 4);
+  cmd(0x2C);
 }
 
 static void backlight_init(void) {
@@ -178,7 +180,7 @@ void screen_backlight_enable(int pct) {
 }
 
 static void rect_locked(int x, int y, int w, int h, uint16_t c) {
-  if (s_spi_px == NULL) return;
+  if (s_spi == NULL) return;
   if (x < 0) { w += x; x = 0; }
   if (y < 0) { h += y; y = 0; }
   if (x + w > SCREEN_W) w = SCREEN_W - x;
@@ -202,14 +204,14 @@ static void rect_locked(int x, int y, int w, int h, uint16_t c) {
         .length = (size_t)rows * (size_t)w * 16,
         .tx_buffer = s_tx_buf,
     };
-    spi_device_polling_transmit(s_spi_px, &t);
+    spi_tx(&t, "rect");
     remain -= rows;
   }
 }
 
 static void text_locked(int x, int y, const char *s, uint16_t fg, uint16_t bg,
                         int scale) {
-  if (s_spi_px == NULL || s == NULL) return;
+  if (s_spi == NULL || s == NULL) return;
   if (scale < 1) scale = 1;
   uint16_t fg_be = swap16(fg);
   uint16_t bg_be = swap16(bg);
@@ -242,7 +244,7 @@ static void text_locked(int x, int y, const char *s, uint16_t fg, uint16_t bg,
           .length = (size_t)gw * (size_t)gh * 16,
           .tx_buffer = s_tx_buf,
       };
-      spi_device_polling_transmit(s_spi_px, &t);
+      spi_tx(&t, "text");
     } else {
       for (int col = 0; col < 5; col++) {
         for (int row = 0; row < 7; row++) {
@@ -304,21 +306,9 @@ bool screen_init(void) {
     return false;
   }
 
-  spi_device_interface_config_t dev_init = {
-      .clock_speed_hz = CONFIG_VOICE_LCD_INIT_SPI_MHZ * 1000 * 1000,
-      .mode = 0,
-      .spics_io_num = PIN_CS,
-      .cs_ena_pretrans = 2,
-      .cs_ena_posttrans = 2,
-      .queue_size = 6,
-  };
-  if (spi_bus_add_device(SPI2_HOST, &dev_init, &s_spi_init) != ESP_OK) {
-    s_spi_init = NULL;
-    ESP_LOGE(TAG, "spi init dev fail");
-    return false;
-  }
-
-  spi_device_interface_config_t dev_px = {
+  // Single SPI device on PIN_CS: avoids ESP-IDF overriding GPIO10 output signal
+  // when two devices share the same physical CS pin (root cause of 1.4.0 blue screen).
+  spi_device_interface_config_t dev_cfg = {
       .clock_speed_hz = CONFIG_VOICE_LCD_SPI_MHZ * 1000 * 1000,
       .mode = 0,
       .spics_io_num = PIN_CS,
@@ -326,9 +316,10 @@ bool screen_init(void) {
       .cs_ena_posttrans = 2,
       .queue_size = 6,
   };
-  if (spi_bus_add_device(SPI2_HOST, &dev_px, &s_spi_px) != ESP_OK) {
-    s_spi_px = NULL;
-    ESP_LOGE(TAG, "spi px dev fail");
+  s_spi_err_cnt = 0;
+  if (spi_bus_add_device(SPI2_HOST, &dev_cfg, &s_spi) != ESP_OK) {
+    s_spi = NULL;
+    ESP_LOGE(TAG, "spi dev fail");
     return false;
   }
 
@@ -341,41 +332,40 @@ bool screen_init(void) {
   vTaskDelay(pdMS_TO_TICKS(150));
 
   scr_lock();
-  // Send entire ST7796U init sequence conservatively at 8 MHz.
-  cmd_on(s_spi_init, 0x01); vTaskDelay(pdMS_TO_TICKS(150));  // SWRESET
-  cmd_on(s_spi_init, 0x11); vTaskDelay(pdMS_TO_TICKS(150));  // SLPOUT
+  cmd(0x01); vTaskDelay(pdMS_TO_TICKS(150));  // SWRESET
+  cmd(0x11); vTaskDelay(pdMS_TO_TICKS(150));  // SLPOUT
 
-  cmd_on(s_spi_init, 0xF0); dat1_init(0xC3);
-  cmd_on(s_spi_init, 0xF0); dat1_init(0x96);
+  cmd(0xF0); dat1(0xC3);
+  cmd(0xF0); dat1(0x96);
 
 #if CONFIG_VOICE_LCD_ROTATION == 0
-  cmd_on(s_spi_init, 0x36); dat1_init(0x48);
+  cmd(0x36); dat1(0x48);
 #elif CONFIG_VOICE_LCD_ROTATION == 1
-  cmd_on(s_spi_init, 0x36); dat1_init(0x28);  // Landscape 480x320 (MV | BGR)
+  cmd(0x36); dat1(0x28);  // Landscape 480x320 (MV | BGR)
 #elif CONFIG_VOICE_LCD_ROTATION == 2
-  cmd_on(s_spi_init, 0x36); dat1_init(0x88);
+  cmd(0x36); dat1(0x88);
 #else
-  cmd_on(s_spi_init, 0x36); dat1_init(0xE8);
+  cmd(0x36); dat1(0xE8);
 #endif
-  cmd_on(s_spi_init, 0x3A); dat1_init(0x55);  // RGB565
+  cmd(0x3A); dat1(0x55);  // RGB565
 
-  cmd_on(s_spi_init, 0xB4); dat1_init(0x01);
-  cmd_on(s_spi_init, 0xB6); { static const uint8_t d[] = {0x80, 0x02, 0x3B}; dat_on(s_spi_init, d, sizeof(d)); }
-  cmd_on(s_spi_init, 0xE8); { static const uint8_t d[] = {0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33}; dat_on(s_spi_init, d, sizeof(d)); }
-  cmd_on(s_spi_init, 0xC1); dat1_init(0x06);
-  cmd_on(s_spi_init, 0xC2); dat1_init(0xA7);
-  cmd_on(s_spi_init, 0xC5); dat1_init(0x18);
+  cmd(0xB4); dat1(0x01);
+  cmd(0xB6); { static const uint8_t d[] = {0x80, 0x02, 0x3B}; dat(d, sizeof(d)); }
+  cmd(0xE8); { static const uint8_t d[] = {0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33}; dat(d, sizeof(d)); }
+  cmd(0xC1); dat1(0x06);
+  cmd(0xC2); dat1(0xA7);
+  cmd(0xC5); dat1(0x18);
   vTaskDelay(pdMS_TO_TICKS(120));
 
-  cmd_on(s_spi_init, 0xE0); { static const uint8_t d[] = {0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F, 0x54, 0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B}; dat_on(s_spi_init, d, sizeof(d)); }
-  cmd_on(s_spi_init, 0xE1); { static const uint8_t d[] = {0xE0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2B, 0x43, 0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B}; dat_on(s_spi_init, d, sizeof(d)); }
+  cmd(0xE0); { static const uint8_t d[] = {0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F, 0x54, 0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B}; dat(d, sizeof(d)); }
+  cmd(0xE1); { static const uint8_t d[] = {0xE0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2B, 0x43, 0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B}; dat(d, sizeof(d)); }
   vTaskDelay(pdMS_TO_TICKS(120));
 
-  cmd_on(s_spi_init, 0xF0); dat1_init(0x3C);
-  cmd_on(s_spi_init, 0xF0); dat1_init(0x69);
-  cmd_on(s_spi_init, 0x21);  // INVON (IPS)
+  cmd(0xF0); dat1(0x3C);
+  cmd(0xF0); dat1(0x69);
+  cmd(0x21);  // INVON (IPS)
   vTaskDelay(pdMS_TO_TICKS(120));
-  cmd_on(s_spi_init, 0x29); vTaskDelay(pdMS_TO_TICKS(20));  // DISPON
+  cmd(0x29); vTaskDelay(pdMS_TO_TICKS(20));  // DISPON
 
   // Clear GRAM while backlight stays OFF (screen_backlight_enable turns it on after first frame).
   rect_locked(0, 0, SCREEN_W, SCREEN_H, 0x0000);
@@ -411,15 +401,15 @@ bool screen_init(void) {
   gpio_config(&ti);
 #endif
 
-  ESP_LOGI(TAG, "ST7796U ready %dx%d (rot=%d, init=%dMHz px=%dMHz SPI, BL deferred)",
+  ESP_LOGI(TAG, "ST7796U ready %dx%d (rot=%d, %dMHz single SPI, err=%d, BL deferred)",
            SCREEN_W, SCREEN_H, CONFIG_VOICE_LCD_ROTATION,
-           CONFIG_VOICE_LCD_INIT_SPI_MHZ, CONFIG_VOICE_LCD_SPI_MHZ);
+           CONFIG_VOICE_LCD_SPI_MHZ, s_spi_err_cnt);
   return true;
 }
 
 void screen_flush_area(int x1, int y1, int x2, int y2, const uint16_t *rgb565,
                        screen_flush_done_cb_t done_cb, void *user_data) {
-  if (s_spi_px == NULL || rgb565 == NULL) {
+  if (s_spi == NULL || rgb565 == NULL) {
     if (done_cb) done_cb(user_data);
     return;
   }
@@ -442,7 +432,7 @@ void screen_flush_area(int x1, int y1, int x2, int y2, const uint16_t *rgb565,
         .length = chunk_px * 16,
         .tx_buffer = rgb565 + sent_px,
     };
-    spi_device_polling_transmit(s_spi_px, &t);
+    spi_tx(&t, "flush");
     sent_px += chunk_px;
   }
   scr_unlock();
@@ -450,14 +440,14 @@ void screen_flush_area(int x1, int y1, int x2, int y2, const uint16_t *rgb565,
 }
 
 void screen_fill(uint16_t c) {
-  if (s_spi_px == NULL) return;
+  if (s_spi == NULL) return;
   scr_lock();
   rect_locked(0, 0, SCREEN_W, SCREEN_H, c);
   scr_unlock();
 }
 
 void screen_rect(int x, int y, int w, int h, uint16_t c) {
-  if (s_spi_px == NULL) return;
+  if (s_spi == NULL) return;
   scr_lock();
   rect_locked(x, y, w, h, c);
   scr_unlock();
@@ -465,14 +455,14 @@ void screen_rect(int x, int y, int w, int h, uint16_t c) {
 
 void screen_text(int x, int y, const char *s, uint16_t fg, uint16_t bg,
                  int scale) {
-  if (s_spi_px == NULL || s == NULL) return;
+  if (s_spi == NULL || s == NULL) return;
   scr_lock();
   text_locked(x, y, s, fg, bg, scale);
   scr_unlock();
 }
 
 void screen_status(const char *title, const char *l1, const char *l2) {
-  if (s_spi_px == NULL) return;
+  if (s_spi == NULL) return;
   scr_lock();
   rect_locked(0, 0, SCREEN_W, SCREEN_H, 0x0841);
   rect_locked(0, 0, SCREEN_W, 64, 0x1B3A);

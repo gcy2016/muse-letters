@@ -26,8 +26,8 @@
 
 static const char *TAG = "ui_mgr";
 
-#define UI_BUF_LINES 24
-#define UI_EVT_QUEUE_LEN 24
+#define UI_BUF_LINES 12
+#define UI_EVT_QUEUE_LEN 8
 
 typedef enum {
   UI_EVT_GOTO = 0,
@@ -573,17 +573,18 @@ static void lvgl_task(void *arg) {
 
   const size_t buf_px = (size_t)SCREEN_W * UI_BUF_LINES;
   const size_t buf_bytes = buf_px * sizeof(lv_color_t);
+  // Single DMA buffer: screen_flush_area is synchronous polling, so a 2nd DMA
+  // buffer wastes 22.5 KiB internal DMA RAM with zero overlap benefit.
   s_buf1 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-  s_buf2 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  s_buf2 = NULL;
   if (!s_buf1) s_buf1 = (lv_color_t *)malloc(buf_bytes);
-  if (!s_buf2) s_buf2 = (lv_color_t *)malloc(buf_bytes);
   if (!s_buf1) {
     ESP_LOGE(TAG, "draw buf alloc failed");
     vTaskDelete(NULL);
     return;
   }
 
-  lv_disp_draw_buf_init(&s_draw_buf, s_buf1, s_buf2, buf_px);
+  lv_disp_draw_buf_init(&s_draw_buf, s_buf1, NULL, buf_px);
 
   lv_disp_drv_init(&s_disp_drv);
   s_disp_drv.hor_res = SCREEN_W;

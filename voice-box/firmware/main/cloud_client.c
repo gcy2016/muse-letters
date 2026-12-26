@@ -48,7 +48,7 @@ static const char *TAG = "cloud";
 
 #define CLOUD_NVS_NS "relay_cloud"
 #define CLOUD_NVS_TOKEN "token"
-#define TX_QUEUE_LEN 48
+#define TX_QUEUE_LEN 16
 #define RX_LINE_MAX 1024
 #define HB_INTERVAL_MS 20000
 #define RX_TIMEOUT_MS 75000

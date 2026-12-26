@@ -188,8 +188,8 @@ static esp_err_t es7210_init_codec(void) {
 static esp_err_t init_mic_i2s(void) {
   i2s_chan_config_t chan_cfg =
       I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  chan_cfg.dma_desc_num = 6;
-  chan_cfg.dma_frame_num = 512;
+  chan_cfg.dma_desc_num = 4;
+  chan_cfg.dma_frame_num = 384;
   ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, NULL, &s_rx_chan), TAG,
                       "new rx chan");
 
@@ -222,7 +222,15 @@ static esp_err_t init_mic_i2s(void) {
   ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx_chan, &std_cfg), TAG,
                       "init rx std (es7210)");
   ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx_chan), TAG, "enable rx");
-  ESP_RETURN_ON_ERROR(es7210_init_codec(), TAG, "es7210 codec init");
+  esp_err_t codec_err = es7210_init_codec();
+  if (codec_err != ESP_OK) {
+    ESP_LOGE(TAG, "es7210 codec init failed: %s; releasing RX DMA",
+             esp_err_to_name(codec_err));
+    i2s_channel_disable(s_rx_chan);
+    i2s_del_channel(s_rx_chan);
+    s_rx_chan = NULL;
+    return codec_err;
+  }
   ESP_LOGI(TAG,
            "ES7210 I2S0 RX ready: MCLK=%d BCLK=%d WS=%d DIN=%d (16kHz 2-mic)",
            CONFIG_VOICE_MIC_I2S_MCLK_GPIO, CONFIG_VOICE_MIC_I2S_SCK_GPIO,
@@ -268,8 +276,8 @@ static esp_err_t init_spk_i2s(void) {
   }
   i2s_chan_config_t chan_cfg =
       I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-  chan_cfg.dma_desc_num = 6;
-  chan_cfg.dma_frame_num = 512;
+  chan_cfg.dma_desc_num = 4;
+  chan_cfg.dma_frame_num = 384;
   chan_cfg.auto_clear = true;
   ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx_chan, NULL), TAG,
                       "new tx chan");
