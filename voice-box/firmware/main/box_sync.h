@@ -99,7 +99,7 @@ bool box_time_synced(void);
 int box_love_days(const struct tm *now); // -1 if love_start_date unset/invalid
 
 // Weather & daily quote.
-#define BOX_CITY_COUNT 3
+#define BOX_CITY_COUNT 4
 const char *box_weather_city_name(unsigned index);
 const char *box_weather_district(const char *city);
 void box_sync_get_weather(box_weather_t *out);

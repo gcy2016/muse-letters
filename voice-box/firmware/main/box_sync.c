@@ -147,6 +147,7 @@ static const weather_site_t sites[BOX_CITY_COUNT] = {
     {"重庆", "两江新区", "latitude=29.610&longitude=106.510"},
     {"武汉", "洪山区", "latitude=30.500&longitude=114.340"},
     {"遂宁", "船山区", "latitude=30.525&longitude=105.568"},
+    {"成都", "双流区", "latitude=30.574&longitude=103.923"},
 };
 
 static const weather_site_t *weather_site(const char *city) {
@@ -590,6 +591,7 @@ static bool fetch_weather(const weather_site_t *site) {
   w.updated_epoch = time(NULL);
   lock();
   if (w.valid) {
+    ESP_LOGI(TAG, "weather updated: %s %dC details=%d", w.city, w.temp_c, w.details);
     s_weather = w;
     save_weather_locked();
   } else {

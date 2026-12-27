@@ -556,14 +556,15 @@ static void rebuild_settings_content(void) {
   lv_obj_t *row = lv_obj_create(cities);
   ui_style_reset_box(row);
   lv_obj_set_size(row, 418, 42);
+  const int city_width = (418 - 10 * (BOX_CITY_COUNT - 1)) / BOX_CITY_COUNT;
   for (unsigned i = 0; i < BOX_CITY_COUNT; ++i) {
     const char *name = box_weather_city_name(i);
     bool active = strcmp(prefs.weather_city, name) == 0;
     lv_obj_t *btn = lv_btn_create(row);
     lv_color_t fg = active ? lv_color_white() : th->text;
     ui_style_pill_btn(btn, active ? th->primary : th->card_alt, fg, 12);
-    lv_obj_set_size(btn, 132, 42);
-    lv_obj_set_pos(btn, i * 143, 0);
+    lv_obj_set_size(btn, city_width, 42);
+    lv_obj_set_pos(btn, i * (city_width + 10), 0);
     lv_obj_add_event_cb(btn, city_btn_cb, LV_EVENT_CLICKED, (void *)name);
     lv_obj_center(ui_create_cn_label(btn, name, fg, false));
   }
