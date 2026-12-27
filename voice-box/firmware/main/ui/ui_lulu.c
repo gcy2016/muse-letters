@@ -15,20 +15,14 @@ struct ui_lulu_s {
   lv_obj_t *sprite_wrap;
   lv_obj_t *tail_img;
   lv_obj_t *base_img;
-  lv_obj_t *cheek_img;
-  lv_obj_t *eye_img;
-  lv_obj_t *mouth_img;
+  lv_obj_t *face_img;
 
   // Overlay effects
-  lv_obj_t *hearts_grp;
-  lv_obj_t *heart_l;
-  lv_obj_t *heart_r;
   lv_obj_t *wave_grp;
   lv_obj_t *wave_bars[5];
   lv_obj_t *think_grp;
   lv_obj_t *think_dots[3];
-  lv_obj_t *badge_lbl;   // "?" / "!" / "Zzz"
-  lv_obj_t *sad_drop;
+  lv_obj_t *badge_lbl;   // "Zzz"
   lv_obj_t *music_grp;
   lv_obj_t *music_n1;
   lv_obj_t *music_n2;
@@ -63,139 +57,86 @@ static uint32_t rand_range(uint32_t lo, uint32_t hi) {
   return lo + (esp_random() % (hi - lo + 1));
 }
 
-static void apply_night_tint(ui_lulu_t *l, bool night_patch) {
-  if (night_patch) {
-    lv_obj_set_style_img_recolor(l->eye_img, lv_color_black(), 0);
-    lv_obj_set_style_img_recolor_opa(l->eye_img, LV_OPA_20, 0);
-    lv_obj_set_style_img_recolor(l->mouth_img, lv_color_black(), 0);
-    lv_obj_set_style_img_recolor_opa(l->mouth_img, LV_OPA_20, 0);
-  } else {
-    lv_obj_set_style_img_recolor_opa(l->eye_img, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_img_recolor_opa(l->mouth_img, LV_OPA_TRANSP, 0);
-  }
-}
 
 static void hide_all_fx(ui_lulu_t *l) {
-  lv_obj_add_flag(l->hearts_grp, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(l->wave_grp, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(l->think_grp, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(l->badge_lbl, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(l->sad_drop, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(l->music_grp, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void set_tail_frame(ui_lulu_t *l, uint8_t frame) {
-  const void *src;
-  if (frame == 1 || frame == 3) {
-    src = l->night ? &img_lulu_tail_left_night : &img_lulu_tail_left_day;
-  } else if (frame == 2 || frame == 4) {
-    src = l->night ? &img_lulu_tail_right_night : &img_lulu_tail_right_day;
-  } else {
-    src = l->night ? &img_lulu_tail_mid_night : &img_lulu_tail_mid_day;
+  if (!frame) {
+    lv_obj_add_flag(l->tail_img, LV_OBJ_FLAG_HIDDEN);
+    return;
   }
-  lv_img_set_src(l->tail_img, src);
+  const lv_img_dsc_t *tail = (frame & 1)
+      ? (l->night ? &img_lulu_tail_left_night : &img_lulu_tail_left_day)
+      : (l->night ? &img_lulu_tail_right_night : &img_lulu_tail_right_day);
+  lv_img_set_src(l->tail_img, tail);
+  lv_obj_clear_flag(l->tail_img, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void set_face(ui_lulu_t *l, const lv_img_dsc_t *face) {
+  if (face) {
+    lv_img_set_src(l->face_img, face);
+    lv_obj_clear_flag(l->face_img, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    // The original portrait is also the neutral frame.
+    lv_obj_add_flag(l->face_img, LV_OBJ_FLAG_HIDDEN);
+  }
 }
 
 static void apply_visuals(ui_lulu_t *l) {
   const ui_theme_colors_t *th = ui_theme_get(l->night);
   hide_all_fx(l);
   lv_obj_set_y(l->sprite_wrap, 0);
-
-  // Night sleep mode uses dedicated sleeping base image with patches hidden.
-  if (l->mood == LULU_MOOD_SLEEP) {
-    lv_img_set_src(l->base_img, &img_lulu_sleep_base);
-    lv_obj_add_flag(l->tail_img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(l->cheek_img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(l->eye_img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(l->mouth_img, LV_OBJ_FLAG_HIDDEN);
-
-    lv_label_set_text(l->badge_lbl, "Zzz");
-    lv_obj_set_style_text_font(l->badge_lbl, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(l->badge_lbl, th->primary, 0);
-    lv_obj_set_pos(l->badge_lbl, 132, 16);
-    lv_obj_clear_flag(l->badge_lbl, LV_OBJ_FLAG_HIDDEN);
-    return;
-  }
-
-  lv_img_set_src(l->base_img, l->night ? &img_lulu_night_base : &img_lulu_day_base);
-  lv_obj_clear_flag(l->tail_img, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(l->eye_img, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(l->mouth_img, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(l->cheek_img, LV_OBJ_FLAG_HIDDEN);
-
-  apply_night_tint(l, l->night);
-  set_tail_frame(l, l->wag_step);
-
-  const void *eye_src = &img_lulu_eye_open;
-  const void *mouth_src = &img_lulu_mouth_smile;
-
+  lv_img_set_src(l->base_img, l->night ? &img_lulu_night_base : &img_lulu_base);
+  lv_obj_set_style_img_recolor(l->face_img, lv_color_black(), 0);
+  lv_obj_set_style_img_recolor_opa(l->face_img, l->night ? 61 : LV_OPA_TRANSP, 0);
+  set_tail_frame(l, l->mood == LULU_MOOD_IDLE ? l->wag_step : 0);
+  const lv_img_dsc_t *face = NULL;
   switch (l->mood) {
     case LULU_MOOD_IDLE:
-      if (l->blink_step == 1 || l->blink_step == 3) eye_src = &img_lulu_eye_half;
-      else if (l->blink_step == 2) eye_src = &img_lulu_eye_blink;
-      else eye_src = &img_lulu_eye_open;
-      mouth_src = &img_lulu_mouth_smile;
+      if (l->blink_step) face = l->blink_step == 2 ? &img_lulu_face_sleep : &img_lulu_face_half;
       break;
     case LULU_MOOD_SMILE:
-      eye_src = &img_lulu_eye_smile;
-      mouth_src = &img_lulu_mouth_open_s;
-      lv_obj_clear_flag(l->cheek_img, LV_OBJ_FLAG_HIDDEN);
-      lv_obj_clear_flag(l->hearts_grp, LV_OBJ_FLAG_HIDDEN);
-      break;
     case LULU_MOOD_SHY:
-      eye_src = &img_lulu_eye_smile;
-      mouth_src = &img_lulu_mouth_smile;
-      lv_obj_clear_flag(l->cheek_img, LV_OBJ_FLAG_HIDDEN);
-      lv_obj_clear_flag(l->hearts_grp, LV_OBJ_FLAG_HIDDEN);
+      face = l->mood == LULU_MOOD_SHY ? &img_lulu_face_shy : &img_lulu_face_smile;
       break;
     case LULU_MOOD_LISTEN:
-      eye_src = &img_lulu_eye_open;
-      mouth_src = &img_lulu_mouth_o;
+      face = &img_lulu_face_listen;
       lv_obj_clear_flag(l->wave_grp, LV_OBJ_FLAG_HIDDEN);
       break;
     case LULU_MOOD_THINK:
-      eye_src = &img_lulu_eye_lookup;
-      mouth_src = &img_lulu_mouth_flat;
+      face = &img_lulu_face_think;
       lv_obj_clear_flag(l->think_grp, LV_OBJ_FLAG_HIDDEN);
       break;
     case LULU_MOOD_SPEAK:
-      eye_src = &img_lulu_eye_open;
-      mouth_src = &img_lulu_mouth_open_s;
+      face = &img_lulu_face_speak;
       break;
     case LULU_MOOD_MUSIC:
-      eye_src = &img_lulu_eye_enjoy;
-      mouth_src = &img_lulu_mouth_smile;
+      face = &img_lulu_face_music;
       lv_obj_clear_flag(l->music_grp, LV_OBJ_FLAG_HIDDEN);
       break;
-    case LULU_MOOD_CONFUSED:
-      eye_src = &img_lulu_eye_confused;
-      mouth_src = &img_lulu_mouth_o;
-      lv_label_set_text(l->badge_lbl, "?");
-      lv_obj_set_style_text_font(l->badge_lbl, &lv_font_montserrat_16, 0);
-      lv_obj_set_style_text_color(l->badge_lbl, th->warn, 0);
-      lv_obj_set_pos(l->badge_lbl, 140, 14);
+    case LULU_MOOD_SLEEP:
+      face = &img_lulu_face_sleep;
+      lv_label_set_text(l->badge_lbl, "Zzz");
+      lv_obj_set_style_text_color(l->badge_lbl, th->primary, 0);
+      lv_obj_set_pos(l->badge_lbl, 132, 16);
       lv_obj_clear_flag(l->badge_lbl, LV_OBJ_FLAG_HIDDEN);
+      break;
+    case LULU_MOOD_CONFUSED:
+      face = &img_lulu_face_confused;
       break;
     case LULU_MOOD_SAD:
-      eye_src = &img_lulu_eye_sad;
-      mouth_src = &img_lulu_mouth_flat;
-      lv_obj_clear_flag(l->sad_drop, LV_OBJ_FLAG_HIDDEN);
+      face = &img_lulu_face_sad;
       break;
     case LULU_MOOD_SURPRISE:
-      eye_src = &img_lulu_eye_surprise;
-      mouth_src = &img_lulu_mouth_o;
-      lv_label_set_text(l->badge_lbl, "!");
-      lv_obj_set_style_text_font(l->badge_lbl, &lv_font_montserrat_16, 0);
-      lv_obj_set_style_text_color(l->badge_lbl, th->accent, 0);
-      lv_obj_set_pos(l->badge_lbl, 140, 12);
-      lv_obj_clear_flag(l->badge_lbl, LV_OBJ_FLAG_HIDDEN);
-      break;
-    default:
+      face = &img_lulu_face_surprise;
       break;
   }
-
-  lv_img_set_src(l->eye_img, eye_src);
-  lv_img_set_src(l->mouth_img, mouth_src);
+  set_face(l, face);
 }
 
 static void lulu_timer_cb(lv_timer_t *t) {
@@ -256,14 +197,10 @@ static void lulu_timer_cb(lv_timer_t *t) {
   }
 
   if (l->mood == LULU_MOOD_SPEAK) {
-    // Mouth alternates open_s / open_m / smile every ~180 ms.
-    const void *seq[4] = {
-        &img_lulu_mouth_open_s,
-        &img_lulu_mouth_open_m,
-        &img_lulu_mouth_open_s,
-        &img_lulu_mouth_smile,
+    static const lv_img_dsc_t *const seq[] = {
+        &img_lulu_face_listen, &img_lulu_face_speak, &img_lulu_face_listen, NULL,
     };
-    lv_img_set_src(l->mouth_img, seq[l->tick_phase % 4]);
+    set_face(l, seq[l->tick_phase % 4]);
     return;
   }
 
@@ -290,13 +227,6 @@ static void lulu_timer_cb(lv_timer_t *t) {
     return;
   }
 
-  if (l->mood == LULU_MOOD_SMILE || l->mood == LULU_MOOD_SHY) {
-    lv_coord_t dy = (lv_coord_t)((l->tick_phase % 6) < 3 ? 0 : -4);
-    lv_obj_set_y(l->heart_l, 2 + dy);
-    lv_obj_set_y(l->heart_r, 8 - dy / 2);
-    return;
-  }
-
   if (l->mood == LULU_MOOD_MUSIC) {
     uint32_t p = l->tick_phase % 8;
     lv_coord_t y1 = (lv_coord_t)(10 - (int)(p < 5 ? p : 5));
@@ -306,17 +236,6 @@ static void lulu_timer_cb(lv_timer_t *t) {
     return;
   }
 
-  if (l->mood == LULU_MOOD_SAD) {
-    lv_coord_t dy = (lv_coord_t)((l->tick_phase % 8) * 2);
-    lv_obj_set_pos(l->sad_drop, 122, 46 + dy);
-    return;
-  }
-
-  if (l->mood == LULU_MOOD_SURPRISE) {
-    lv_coord_t dy = (l->tick_phase % 4) < 2 ? 10 : 14;
-    lv_obj_set_y(l->badge_lbl, dy);
-    return;
-  }
 }
 
 static void lulu_click_cb(lv_event_t *e) {
@@ -346,19 +265,6 @@ static void lulu_click_cb(lv_event_t *e) {
   }
 }
 
-static void make_fx_heart(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_color_t color, bool small14, lv_obj_t **out) {
-  lv_obj_t *h = lv_obj_create(parent);
-  ui_style_reset_box(h);
-  lv_coord_t sz = small14 ? 8 : 11;
-  lv_obj_set_size(h, sz, sz);
-  lv_obj_set_pos(h, x, y);
-  lv_obj_set_style_bg_color(h, color, 0);
-  lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(h, LV_RADIUS_CIRCLE, 0);
-  lv_obj_clear_flag(h, LV_OBJ_FLAG_CLICKABLE);
-  *out = h;
-}
-
 ui_lulu_t *ui_lulu_create(lv_obj_t *parent) {
   ui_lulu_t *l = (ui_lulu_t *)calloc(1, sizeof(ui_lulu_t));
   if (!l) return NULL;
@@ -382,44 +288,22 @@ ui_lulu_t *ui_lulu_create(lv_obj_t *parent) {
   lv_obj_set_pos(l->sprite_wrap, 0, 0);
   lv_obj_clear_flag(l->sprite_wrap, LV_OBJ_FLAG_CLICKABLE);
 
-  // Tail behind body.
-  l->tail_img = lv_img_create(l->sprite_wrap);
-  lv_img_set_src(l->tail_img, &img_lulu_tail_mid_day);
-  lv_obj_set_pos(l->tail_img, LULU_TAIL_X, LULU_TAIL_Y);
-  lv_obj_clear_flag(l->tail_img, LV_OBJ_FLAG_CLICKABLE);
-
   l->base_img = lv_img_create(l->sprite_wrap);
-  lv_img_set_src(l->base_img, &img_lulu_day_base);
-  lv_obj_set_pos(l->base_img, 0, 0);
+  lv_img_set_src(l->base_img, &img_lulu_base);
   lv_obj_clear_flag(l->base_img, LV_OBJ_FLAG_CLICKABLE);
 
-  l->cheek_img = lv_img_create(l->sprite_wrap);
-  lv_img_set_src(l->cheek_img, &img_lulu_cheek_blush);
-  lv_obj_set_pos(l->cheek_img, LULU_CHEEK_X, LULU_CHEEK_Y);
-  lv_obj_add_flag(l->cheek_img, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(l->cheek_img, LV_OBJ_FLAG_CLICKABLE);
+  // Resting tail is baked into the base. Wag frames replace just its region.
+  l->tail_img = lv_img_create(l->sprite_wrap);
+  lv_obj_set_pos(l->tail_img, LULU_TAIL_X, LULU_TAIL_Y);
+  lv_obj_clear_flag(l->tail_img, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(l->tail_img, LV_OBJ_FLAG_HIDDEN);
 
-  l->eye_img = lv_img_create(l->sprite_wrap);
-  lv_img_set_src(l->eye_img, &img_lulu_eye_open);
-  lv_obj_set_pos(l->eye_img, LULU_EYE_X, LULU_EYE_Y);
-  lv_obj_clear_flag(l->eye_img, LV_OBJ_FLAG_CLICKABLE);
+  l->face_img = lv_img_create(l->sprite_wrap);
+  lv_obj_set_pos(l->face_img, LULU_FACE_X, LULU_FACE_Y);
+  lv_obj_add_flag(l->face_img, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_clear_flag(l->face_img, LV_OBJ_FLAG_CLICKABLE);
 
-  l->mouth_img = lv_img_create(l->sprite_wrap);
-  lv_img_set_src(l->mouth_img, &img_lulu_mouth_smile);
-  lv_obj_set_pos(l->mouth_img, LULU_MOUTH_X, LULU_MOUTH_Y);
-  lv_obj_clear_flag(l->mouth_img, LV_OBJ_FLAG_CLICKABLE);
-
-  // Floating blush/coral hearts (smile/shy)
   const ui_theme_colors_t *th = ui_theme_get(false);
-  l->hearts_grp = lv_obj_create(l->root);
-  ui_style_reset_box(l->hearts_grp);
-  lv_obj_set_size(l->hearts_grp, 42, 28);
-  lv_obj_set_pos(l->hearts_grp, 128, 12);
-  lv_obj_clear_flag(l->hearts_grp, LV_OBJ_FLAG_CLICKABLE);
-  make_fx_heart(l->hearts_grp, 4, 2, th->accent, false, &l->heart_l);
-  make_fx_heart(l->hearts_grp, 22, 10, lv_color_hex(0xFFA6B0), true, &l->heart_r);
-  lv_obj_add_flag(l->hearts_grp, LV_OBJ_FLAG_HIDDEN);
-
   // 5 wave bars (listen)
   l->wave_grp = lv_obj_create(l->root);
   ui_style_reset_box(l->wave_grp);
@@ -465,16 +349,6 @@ ui_lulu_t *ui_lulu_create(lv_obj_t *parent) {
   lv_obj_clear_flag(l->badge_lbl, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(l->badge_lbl, LV_OBJ_FLAG_HIDDEN);
 
-  // Sad raindrop
-  l->sad_drop = lv_obj_create(l->root);
-  ui_style_reset_box(l->sad_drop);
-  lv_obj_set_size(l->sad_drop, 8, 12);
-  lv_obj_set_pos(l->sad_drop, 122, 46);
-  lv_obj_set_style_bg_color(l->sad_drop, lv_color_hex(0x60A5FA), 0);
-  lv_obj_set_style_bg_opa(l->sad_drop, LV_OPA_80, 0);
-  lv_obj_set_style_radius(l->sad_drop, LV_RADIUS_CIRCLE, 0);
-  lv_obj_clear_flag(l->sad_drop, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_flag(l->sad_drop, LV_OBJ_FLAG_HIDDEN);
 
   // Floating music symbols
   l->music_grp = lv_obj_create(l->root);

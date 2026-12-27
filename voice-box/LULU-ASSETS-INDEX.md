@@ -26,7 +26,15 @@ GLB 模型仅作形象参考，不要试图在固件里加载。
 - island.js：噜噜岛页面主逻辑
 - assets/hippo/lulu.glb、assets/hippo/source/lulu.blend：网页 3D 版模型与源文件
 
-## 待补
+## 屏幕表情
 
 - PRD 现行版为 V1.2（横屏），在 AI_Corp #258《【PRD】噜噜大王专属语音盒子｜屏幕交互 V1.2》，以该帖为准。
-- 动态表情需要多帧图片，现有四张是静态角度图；表情帧素材待定。
+- [表情预览](../assets/lulu-avatar/expressions/preview.png) 按行排列，前 11 张依次为待机、开心、害羞、聆听、思考、说话、听歌、睡觉、疑惑、难过、惊讶。half 用于眨眼过渡，wink 和 tongue 是备用图，不编进固件。
+- 以 [正面原图](../assets/lulu-avatar/front.png) 为底图，表情源图为同目录下的 expressions/portraits.png 和 expressions/faces.png。替换源图时，在脚本的 PORTRAITS 和 FACES 中校准鼻尖坐标和缩放比例。
+- 固件使用 180×180 的昼夜底图与 82×68 的脸部图块。待机直接显示原图，夜间按底图的亮度调暗脸部。
+
+在 voice-box 目录下使用装有 Pillow 的 Python 运行以下命令，可重新生成固件素材、预览和两张备用 PNG。
+
+```powershell
+python firmware/tools/gen_lulu_assets.py --src ../assets/lulu-avatar/front.png --out-dir firmware/main/ui/assets --preview ../assets/lulu-avatar/expressions/preview.png
+```
