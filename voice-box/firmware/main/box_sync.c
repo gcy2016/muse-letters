@@ -3,6 +3,7 @@
 #include "box_sync.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -137,27 +138,29 @@ static void maybe_sync_clock_from_date_hdr(const char *date_val) {
   }
 }
 
-static void url_encode(const char *src, char *dst, size_t dst_cap) {
-  if (dst_cap == 0) return;
-  static const char k_hex[] = "0123456789ABCDEF";
-  size_t o = 0;
-  for (const unsigned char *p = (const unsigned char *)(src ? src : "");
-       *p != '\0'; p++) {
-    unsigned char c = *p;
-    bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                      (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-                      c == '.' || c == '~';
-    if (unreserved) {
-      if (o + 1 >= dst_cap) break;
-      dst[o++] = (char)c;
-    } else {
-      if (o + 3 >= dst_cap) break;
-      dst[o++] = '%';
-      dst[o++] = k_hex[(c >> 4) & 0x0F];
-      dst[o++] = k_hex[c & 0x0F];
-    }
-  }
-  dst[o] = '\0';
+typedef struct {
+  const char *city, *district, *coords;
+} weather_site_t;
+
+// Representative WGS84 points within the requested districts.
+static const weather_site_t sites[BOX_CITY_COUNT] = {
+    {"重庆", "两江新区", "latitude=29.610&longitude=106.510"},
+    {"武汉", "洪山区", "latitude=30.500&longitude=114.340"},
+    {"遂宁", "船山区", "latitude=30.525&longitude=105.568"},
+};
+
+static const weather_site_t *weather_site(const char *city) {
+  for (unsigned i = 0; i < BOX_CITY_COUNT; ++i)
+    if (strcmp(city, sites[i].city) == 0) return &sites[i];
+  return &sites[0];
+}
+
+const char *box_weather_city_name(unsigned index) {
+  return index < BOX_CITY_COUNT ? sites[index].city : NULL;
+}
+
+const char *box_weather_district(const char *city) {
+  return weather_site(city)->district;
 }
 
 static box_weather_icon_t parse_weather_icon(const cJSON *item) {
@@ -237,6 +240,14 @@ static void save_weather_locked(void) {
   cJSON_AddBoolToObject(root, "stale", s_weather.stale);
   cJSON_AddStringToObject(root, "city", s_weather.city);
   cJSON_AddNumberToObject(root, "temp_c", s_weather.temp_c);
+  if (s_weather.details) {
+    cJSON_AddNumberToObject(root, "feels_c", s_weather.feels_c);
+    cJSON_AddNumberToObject(root, "low_c", s_weather.low_c);
+    cJSON_AddNumberToObject(root, "high_c", s_weather.high_c);
+    cJSON_AddNumberToObject(root, "humidity", s_weather.humidity);
+    cJSON_AddNumberToObject(root, "wind_kmh", s_weather.wind_kmh);
+    cJSON_AddNumberToObject(root, "rain_pct", s_weather.rain_pct);
+  }
   cJSON_AddStringToObject(root, "desc", s_weather.desc);
   cJSON_AddNumberToObject(root, "icon", (int)s_weather.icon);
   cJSON_AddNumberToObject(root, "updated_epoch",
@@ -249,6 +260,15 @@ static void save_weather_locked(void) {
   }
 }
 
+static bool weather_number(const cJSON *obj, const char *key, bool daily, int16_t *out) {
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+  if (daily && cJSON_IsArray(v)) v = cJSON_GetArrayItem(v, 0);
+  if (!cJSON_IsNumber(v) || !isfinite(v->valuedouble) ||
+      v->valuedouble < -150 || v->valuedouble > 500) return false;
+  *out = (int16_t)lround(v->valuedouble);
+  return true;
+}
+
 static void load_weather(void) {
   char *str = read_file_alloc(WEATHER_PATH);
   if (str == NULL) return;
@@ -257,14 +277,19 @@ static void load_weather(void) {
   if (root == NULL) return;
   box_weather_t w = {0};
   const cJSON *jvalid = cJSON_GetObjectItemCaseSensitive(root, "valid");
-  const cJSON *jstale = cJSON_GetObjectItemCaseSensitive(root, "stale");
   const cJSON *jcity = cJSON_GetObjectItemCaseSensitive(root, "city");
   const cJSON *jtemp = cJSON_GetObjectItemCaseSensitive(root, "temp_c");
   const cJSON *jdesc = cJSON_GetObjectItemCaseSensitive(root, "desc");
   const cJSON *jicon = cJSON_GetObjectItemCaseSensitive(root, "icon");
   const cJSON *jupd = cJSON_GetObjectItemCaseSensitive(root, "updated_epoch");
   w.valid = cJSON_IsTrue(jvalid);
-  w.stale = cJSON_IsBool(jstale) ? cJSON_IsTrue(jstale) : true;
+  w.stale = true;  // A boot-time cache is not a fresh observation.
+  w.details = weather_number(root, "feels_c", false, &w.feels_c) &&
+              weather_number(root, "low_c", false, &w.low_c) &&
+              weather_number(root, "high_c", false, &w.high_c) &&
+              weather_number(root, "humidity", false, &w.humidity) &&
+              weather_number(root, "wind_kmh", false, &w.wind_kmh) &&
+              weather_number(root, "rain_pct", false, &w.rain_pct);
   if (cJSON_IsString(jcity) && jcity->valuestring)
     strlcpy(w.city, jcity->valuestring, sizeof(w.city));
   if (cJSON_IsNumber(jtemp)) w.temp_c = (int16_t)jtemp->valueint;
@@ -461,21 +486,7 @@ static esp_err_t http_evt_cb(esp_http_client_event_t *evt) {
   return ESP_OK;
 }
 
-static bool cloud_http_get_json(const char *path, char *out_buf,
-                                size_t out_cap) {
-  if (!cloud_has_token() ||
-      CONFIG_RELAY_CLOUD_HOST[0] == '\0' ||
-      strcmp(CONFIG_RELAY_CLOUD_HOST, "RELAY_HOST_PLACEHOLDER") == 0) {
-    return false;
-  }
-  char url[256];
-  if (CONFIG_RELAY_CLOUD_PORT == 443) {
-    snprintf(url, sizeof(url), "https://%s%s", CONFIG_RELAY_CLOUD_HOST, path);
-  } else {
-    snprintf(url, sizeof(url), "https://%s:%d%s", CONFIG_RELAY_CLOUD_HOST,
-             CONFIG_RELAY_CLOUD_PORT, path);
-  }
-
+static bool http_get_json(const char *url, bool relay, char *out_buf, size_t out_cap) {
   http_buf_t ctx = {
       .buf = out_buf,
       .len = 0,
@@ -495,9 +506,11 @@ static bool cloud_http_get_json(const char *path, char *out_buf,
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
   if (client == NULL) return false;
 
-  char auth[160];
-  snprintf(auth, sizeof(auth), "Bearer %s", cloud_get_token());
-  esp_http_client_set_header(client, "Authorization", auth);
+  if (relay) {
+    char auth[160];
+    snprintf(auth, sizeof(auth), "Bearer %s", cloud_get_token());
+    esp_http_client_set_header(client, "Authorization", auth);
+  }
 
   esp_err_t err = esp_http_client_perform(client);
   int status = esp_http_client_get_status_code(client);
@@ -507,81 +520,85 @@ static bool cloud_http_get_json(const char *path, char *out_buf,
     maybe_sync_clock_from_date_hdr(ctx.date_hdr);
   }
   if (err != ESP_OK || status != 200 || ctx.len == 0) {
-    ESP_LOGW(TAG, "GET %s failed: err=%s status=%d len=%u", path,
+    ESP_LOGW(TAG, "GET %s failed: err=%s status=%d len=%u", relay ? "daily" : "weather",
              esp_err_to_name(err), status, (unsigned)ctx.len);
     return false;
   }
   return true;
 }
 
-static bool fetch_weather(void) {
+static bool cloud_http_get_json(const char *path, char *out_buf, size_t out_cap) {
+  char url[256];
+  snprintf(url, sizeof(url), "https://%s:%d%s", CONFIG_RELAY_CLOUD_HOST,
+           CONFIG_RELAY_CLOUD_PORT, path);
+  return http_get_json(url, true, out_buf, out_cap);
+}
+
+static box_weather_icon_t wmo_icon(int code) {
+  switch (code) {
+    case 0: case 1: return BOX_WEATHER_SUNNY;
+    case 2: return BOX_WEATHER_CLOUDY;
+    case 3: return BOX_WEATHER_OVERCAST;
+    case 45: case 48: return BOX_WEATHER_FOG;
+    case 51: case 53: case 55: case 56: case 57:
+    case 61: case 63: case 65: case 66: case 67:
+    case 80: case 81: case 82: return BOX_WEATHER_RAIN;
+    case 71: case 73: case 75: case 77: case 85: case 86: return BOX_WEATHER_SNOW;
+    case 95: case 96: case 99: return BOX_WEATHER_THUNDER;
+    default: return BOX_WEATHER_UNKNOWN;
+  }
+}
+
+static bool parse_forecast(const cJSON *root, box_weather_t *w) {
+  const cJSON *cur = cJSON_GetObjectItemCaseSensitive(root, "current");
+  const cJSON *day = cJSON_GetObjectItemCaseSensitive(root, "daily");
+  int16_t code;
+  if (!weather_number(cur, "temperature_2m", false, &w->temp_c) ||
+      !weather_number(cur, "weather_code", false, &code)) return false;
+  w->icon = wmo_icon(code);
+  w->details = weather_number(cur, "apparent_temperature", false, &w->feels_c) &&
+               weather_number(cur, "relative_humidity_2m", false, &w->humidity) &&
+               weather_number(cur, "wind_speed_10m", false, &w->wind_kmh) &&
+               weather_number(day, "temperature_2m_min", true, &w->low_c) &&
+               weather_number(day, "temperature_2m_max", true, &w->high_c) &&
+               weather_number(day, "precipitation_probability_max", true, &w->rain_pct);
+  return true;
+}
+
+static const weather_site_t *selected_site(void) {
   box_prefs_t prefs;
   box_prefs_get(&prefs);
-  char city_enc[112];
-  url_encode(prefs.weather_city, city_enc, sizeof(city_enc));
-  char path[160];
-  snprintf(path, sizeof(path), "/api/box/weather?city=%s", city_enc);
+  return weather_site(prefs.weather_city);
+}
 
-  char *resp = malloc(HTTP_RESP_MAX);
-  if (resp == NULL) return false;
-  bool ok = cloud_http_get_json(path, resp, HTTP_RESP_MAX);
-  if (!ok) {
-    free(resp);
-    bool changed = false;
-    lock();
-    if (!s_weather.stale) {
-      s_weather.stale = true;
-      save_weather_locked();
-      changed = true;
-    }
-    unlock();
-    if (changed) notify_data_cb();
-    return false;
-  }
-
-  cJSON *root = cJSON_Parse(resp);
-  free(resp);
-  if (!cJSON_IsObject(root)) {
-    if (root) cJSON_Delete(root);
-    return false;
-  }
-
+static bool fetch_weather(const weather_site_t *site) {
+  char url[384];
+  snprintf(url, sizeof(url), "https://api.open-meteo.com/v1/forecast?%s"
+           "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m"
+           "&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max"
+           "&forecast_days=1&timezone=Asia%%2FShanghai", site->coords);
   box_weather_t w = {0};
-  const cJSON *jcity = cJSON_GetObjectItemCaseSensitive(root, "city");
-  const cJSON *jtemp = cJSON_GetObjectItemCaseSensitive(root, "temp_c");
-  if (!cJSON_IsNumber(jtemp)) {
-    jtemp = cJSON_GetObjectItemCaseSensitive(root, "temp");
+  char *resp = malloc(HTTP_RESP_MAX);
+  if (resp && http_get_json(url, false, resp, HTTP_RESP_MAX)) {
+    cJSON *root = cJSON_Parse(resp);
+    if (root) w.valid = parse_forecast(root, &w);
+    cJSON_Delete(root);
   }
-  const cJSON *jdesc = cJSON_GetObjectItemCaseSensitive(root, "desc");
-  if (!cJSON_IsString(jdesc)) {
-    jdesc = cJSON_GetObjectItemCaseSensitive(root, "weather");
-  }
-  const cJSON *jicon = cJSON_GetObjectItemCaseSensitive(root, "icon");
-
-  strlcpy(w.city,
-          (cJSON_IsString(jcity) && jcity->valuestring && jcity->valuestring[0])
-              ? jcity->valuestring
-              : prefs.weather_city,
-          sizeof(w.city));
-  if (cJSON_IsNumber(jtemp)) w.temp_c = (int16_t)jtemp->valueint;
-  if (cJSON_IsString(jdesc) && jdesc->valuestring)
-    strlcpy(w.desc, jdesc->valuestring, sizeof(w.desc));
-  w.icon = parse_weather_icon(jicon);
-  w.valid = cJSON_IsNumber(jtemp);
-  w.stale = !w.valid;
-  if (box_time_synced()) {
-    w.updated_epoch = (int64_t)time(NULL);
-  }
-  cJSON_Delete(root);
-
-  if (!w.valid) return false;
+  free(resp);
+  if (site != selected_site()) return false;
+  strlcpy(w.city, site->city, sizeof(w.city));
+  w.updated_epoch = time(NULL);
   lock();
-  s_weather = w;
-  save_weather_locked();
+  if (w.valid) {
+    s_weather = w;
+    save_weather_locked();
+  } else {
+    if (strcmp(s_weather.city, site->city)) s_weather = w;
+    s_weather.stale = true;
+  }
   unlock();
   notify_data_cb();
-  ESP_LOGI(TAG, "weather updated: %s %dC %s", w.city, (int)w.temp_c, w.desc);
-  return true;
+  return w.valid;
 }
 
 static bool fetch_daily(const char *today_ymd) {
@@ -665,13 +682,20 @@ static void box_sync_task(void *arg) {
     bool force = s_force_refresh;
     s_force_refresh = false;
 
-    if (wifi_sta_up() && cloud_sync_configured()) {
+    bool online = wifi_sta_up();
+    if (online) {
+      static const weather_site_t *last_site;
+      static bool success;
+      const weather_site_t *site = selected_site();
+      int64_t interval = success ? WEATHER_REFRESH_MS : 60000;
       int64_t now_ms = esp_timer_get_time() / 1000;
-      if (force || (now_ms - s_last_weather_fetch_ms >= WEATHER_REFRESH_MS)) {
-        fetch_weather();
+      if (force || site != last_site || now_ms - s_last_weather_fetch_ms >= interval) {
+        success = fetch_weather(site);
+        last_site = site;
         s_last_weather_fetch_ms = esp_timer_get_time() / 1000;
       }
-
+    }
+    if (online && cloud_sync_configured()) {
       char today_ymd[16] = "";
       bool synced = box_time_synced();
       if (synced) {
@@ -751,7 +775,7 @@ esp_err_t box_sync_start(void) {
     s_sntp_started = true;
   }
   if (s_sync_task != NULL) return ESP_OK;
-  BaseType_t ok = xTaskCreatePinnedToCore(box_sync_task, "box_sync", 6144, NULL,
+  BaseType_t ok = xTaskCreatePinnedToCore(box_sync_task, "box_sync", 8192, NULL,
                                           3, &s_sync_task, 0);
   if (ok != pdPASS) {
     s_sync_task = NULL;

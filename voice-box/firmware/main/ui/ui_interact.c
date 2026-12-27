@@ -15,7 +15,6 @@ static lv_obj_t *s_scr = NULL;
 static lv_obj_t *s_top_bar = NULL;
 static lv_obj_t *s_btn_back = NULL;
 static lv_obj_t *s_btn_back_icon = NULL;
-static lv_obj_t *s_btn_back_lbl = NULL;
 static lv_obj_t *s_title_lbl = NULL;
 static lv_obj_t *s_pending_pill = NULL;
 static lv_obj_t *s_pending_lbl = NULL;
@@ -237,9 +236,7 @@ lv_obj_t *ui_interact_create(void) {
   lv_obj_align(s_btn_back, LV_ALIGN_LEFT_MID, 10, 0);
   lv_obj_add_event_cb(s_btn_back, back_cb, LV_EVENT_CLICKED, NULL);
   s_btn_back_icon = ui_create_icon_label(s_btn_back, LV_SYMBOL_LEFT, th->text, true);
-  lv_obj_align(s_btn_back_icon, LV_ALIGN_LEFT_MID, 10, 0);
-  s_btn_back_lbl = ui_create_cn_label(s_btn_back, "返回", th->text, false);
-  lv_obj_align(s_btn_back_lbl, LV_ALIGN_RIGHT_MID, -10, 0);
+  lv_obj_center(s_btn_back_icon);
 
   s_title_lbl = ui_create_cn_label(s_top_bar, "留言与互动", th->text, true);
   lv_obj_align(s_title_lbl, LV_ALIGN_CENTER, 0, 0);
@@ -295,7 +292,6 @@ void ui_interact_apply_theme(bool night) {
   lv_obj_set_style_bg_color(s_top_bar, th->bar_bg, 0);
   ui_style_pill_btn(s_btn_back, th->card_alt, th->text, 12);
   lv_obj_set_style_text_color(s_btn_back_icon, th->text, 0);
-  lv_obj_set_style_text_color(s_btn_back_lbl, th->text, 0);
   lv_obj_set_style_text_color(s_title_lbl, th->text, 0);
   lv_obj_set_style_bg_color(s_pending_pill, th->accent_soft, 0);
   lv_obj_set_style_text_color(s_pending_lbl, th->accent, 0);

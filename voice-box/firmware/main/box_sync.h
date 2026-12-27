@@ -36,6 +36,8 @@ typedef struct {
   bool stale;               // true when offline / last fetch failed
   char city[32];
   int16_t temp_c;
+  bool details;
+  int16_t feels_c, low_c, high_c, humidity, wind_kmh, rain_pct;
   char desc[24];
   box_weather_icon_t icon;
   int64_t updated_epoch;    // unix epoch seconds of last successful update
@@ -97,6 +99,9 @@ bool box_time_synced(void);
 int box_love_days(const struct tm *now); // -1 if love_start_date unset/invalid
 
 // Weather & daily quote.
+#define BOX_CITY_COUNT 3
+const char *box_weather_city_name(unsigned index);
+const char *box_weather_district(const char *city);
 void box_sync_get_weather(box_weather_t *out);
 void box_sync_get_daily(box_daily_t *out);
 void box_sync_set_weather_local(const box_weather_t *w);

@@ -5,6 +5,7 @@
 
 #include "audio_hal.h"
 #include "box_prefs.h"
+#include "box_sync.h"
 #include "cloud_client.h"
 #include "esp_system.h"
 #include "ota_update.h"
@@ -428,6 +429,14 @@ static void async_settings_refresh_cb(void *ud) {
   ui_settings_refresh();
 }
 
+static void city_btn_cb(lv_event_t *e) {
+  const char *city = lv_event_get_user_data(e);
+  if (box_prefs_set_weather_city(city) != ESP_OK)
+    ui_manager_show_toast("天气城市保存失败", 2000);
+  box_sync_request_refresh();
+  lv_async_call(async_settings_refresh_cb, NULL);
+}
+
 static void night_mode_btn_cb(lv_event_t *e) {
   int mode = (int)(uintptr_t)lv_event_get_user_data(e);
   box_prefs_set_night_mode((box_night_mode_t)mode);
@@ -542,6 +551,22 @@ static void rebuild_settings_content(void) {
   const ui_theme_colors_t *th = ui_theme_get(s_night);
   box_prefs_t prefs;
   box_prefs_get(&prefs);
+
+  lv_obj_t *cities = make_card(s_scroll, th, "天气城市");
+  lv_obj_t *row = lv_obj_create(cities);
+  ui_style_reset_box(row);
+  lv_obj_set_size(row, 418, 42);
+  for (unsigned i = 0; i < BOX_CITY_COUNT; ++i) {
+    const char *name = box_weather_city_name(i);
+    bool active = strcmp(prefs.weather_city, name) == 0;
+    lv_obj_t *btn = lv_btn_create(row);
+    lv_color_t fg = active ? lv_color_white() : th->text;
+    ui_style_pill_btn(btn, active ? th->primary : th->card_alt, fg, 12);
+    lv_obj_set_size(btn, 132, 42);
+    lv_obj_set_pos(btn, i * 143, 0);
+    lv_obj_add_event_cb(btn, city_btn_cb, LV_EVENT_CLICKED, (void *)name);
+    lv_obj_center(ui_create_cn_label(btn, name, fg, false));
+  }
 
   // --- 1. 网络 ---
   lv_obj_t *c_net = make_card(s_scroll, th, "网络");
@@ -737,7 +762,6 @@ static void rebuild_settings_content(void) {
 static lv_obj_t *s_hdr_bar = NULL;
 static lv_obj_t *s_hdr_back = NULL;
 static lv_obj_t *s_hdr_back_icon = NULL;
-static lv_obj_t *s_hdr_back_lbl = NULL;
 static lv_obj_t *s_hdr_title = NULL;
 
 lv_obj_t *ui_settings_create(void) {
@@ -760,9 +784,7 @@ lv_obj_t *ui_settings_create(void) {
   lv_obj_align(s_hdr_back, LV_ALIGN_LEFT_MID, 10, 0);
   lv_obj_add_event_cb(s_hdr_back, back_home_cb, LV_EVENT_CLICKED, NULL);
   s_hdr_back_icon = ui_create_icon_label(s_hdr_back, LV_SYMBOL_LEFT, th->text, true);
-  lv_obj_align(s_hdr_back_icon, LV_ALIGN_LEFT_MID, 10, 0);
-  s_hdr_back_lbl = ui_create_cn_label(s_hdr_back, "返回", th->text, false);
-  lv_obj_align(s_hdr_back_lbl, LV_ALIGN_RIGHT_MID, -10, 0);
+  lv_obj_center(s_hdr_back_icon);
 
   s_hdr_title = ui_create_cn_label(s_hdr_bar, "设置", th->text, true);
   lv_obj_align(s_hdr_title, LV_ALIGN_CENTER, 0, 0);
@@ -790,7 +812,6 @@ void ui_settings_apply_theme(bool night) {
   lv_obj_set_style_bg_color(s_hdr_bar, th->bar_bg, 0);
   ui_style_pill_btn(s_hdr_back, th->card_alt, th->text, 12);
   lv_obj_set_style_text_color(s_hdr_back_icon, th->text, 0);
-  lv_obj_set_style_text_color(s_hdr_back_lbl, th->text, 0);
   lv_obj_set_style_text_color(s_hdr_title, th->text, 0);
   rebuild_settings_content();
 }

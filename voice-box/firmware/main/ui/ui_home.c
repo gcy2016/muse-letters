@@ -33,7 +33,7 @@ static lv_obj_t *s_music_icon = NULL;
 // Left info panel (0,32) 120x224
 static lv_obj_t *s_left_card = NULL;
 static lv_obj_t *s_time_lbl = NULL;
-static lv_obj_t *s_ampm_lbl = NULL;
+static lv_obj_t *s_range_lbl = NULL;
 static lv_obj_t *s_date_lbl = NULL;
 static lv_obj_t *s_wday_lbl = NULL;
 static lv_obj_t *s_weather_lbl = NULL;
@@ -77,6 +77,7 @@ static lv_obj_t *s_btn_music_lbl = NULL;
 static lv_obj_t *s_clock_modal = NULL;
 static lv_obj_t *s_clock_modal_time = NULL;
 static lv_obj_t *s_clock_modal_date = NULL;
+static lv_obj_t *s_forecast = NULL;
 static lv_obj_t *s_quote_modal = NULL;
 
 static bool s_night = false;
@@ -110,6 +111,7 @@ static void clock_modal_close_cb(lv_event_t *e) {
     s_clock_modal = NULL;
     s_clock_modal_time = NULL;
     s_clock_modal_date = NULL;
+    s_forecast = NULL;
     lv_obj_del_async(old);
   }
 }
@@ -133,13 +135,17 @@ static void open_clock_modal(void) {
   lv_obj_set_style_transform_pivot_x(s_clock_modal_time, 90, 0);
   lv_obj_set_style_transform_pivot_y(s_clock_modal_time, 32, 0);
   lv_obj_set_style_transform_zoom(s_clock_modal_time, 420, 0);
-  lv_obj_align(s_clock_modal_time, LV_ALIGN_CENTER, 0, -24);
+  lv_obj_align(s_clock_modal_time, LV_ALIGN_TOP_MID, 0, 20);
   lv_obj_clear_flag(s_clock_modal_time, LV_OBJ_FLAG_CLICKABLE);
 
   s_clock_modal_date = ui_create_cn_label(s_clock_modal, "", th->text_muted, true);
-  lv_obj_align(s_clock_modal_date, LV_ALIGN_CENTER, 0, 56);
+  lv_obj_align(s_clock_modal_date, LV_ALIGN_TOP_MID, 0, 94);
+  s_forecast = ui_create_cn_label(s_clock_modal, "", th->text, true);
+  lv_obj_set_style_text_align(s_forecast, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_line_space(s_forecast, 6, 0);
+  lv_obj_align(s_forecast, LV_ALIGN_TOP_MID, 0, 132);
 
-  lv_obj_t *hint = ui_create_cn_label(s_clock_modal, "轻触任意处返回", th->text_muted, false);
+  lv_obj_t *hint = ui_create_cn_label(s_clock_modal, "Open-Meteo   ·   轻触任意处返回", th->text_muted, false);
   lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -18);
 
   ui_home_refresh();
@@ -485,6 +491,7 @@ lv_obj_t *ui_home_create(void) {
   // --- Left info panel (0,32) 120x224 ---
   s_left_card = lv_obj_create(s_scr);
   ui_style_card(s_left_card, th, 14);
+  lv_obj_set_style_pad_all(s_left_card, 0, 0);
   lv_obj_set_size(s_left_card, 112, 212);
   lv_obj_set_pos(s_left_card, 6, 38);
   lv_obj_add_flag(s_left_card, LV_OBJ_FLAG_CLICKABLE);
@@ -500,27 +507,26 @@ lv_obj_t *ui_home_create(void) {
   lv_obj_set_style_transform_pivot_x(s_time_lbl, 65, 0);
   lv_obj_set_style_transform_pivot_y(s_time_lbl, 32, 0);
   lv_obj_set_style_transform_zoom(s_time_lbl, 195, 0);
-  lv_obj_align(s_time_lbl, LV_ALIGN_TOP_MID, 0, 12);
+  lv_obj_align(s_time_lbl, LV_ALIGN_TOP_MID, 0, -3);
   lv_obj_clear_flag(s_time_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-  s_ampm_lbl = ui_create_cn_label(s_left_card, "", th->text_muted, false);
-  lv_obj_align(s_ampm_lbl, LV_ALIGN_TOP_MID, 0, 62);
+  s_range_lbl = ui_create_cn_label(s_left_card, "", th->text_muted, false);
+  lv_obj_align(s_range_lbl, LV_ALIGN_TOP_MID, 0, 152);
 
   s_date_lbl = ui_create_cn_label(s_left_card, "--月--日", th->text, false);
-  lv_obj_align(s_date_lbl, LV_ALIGN_TOP_MID, 0, 86);
+  lv_obj_align(s_date_lbl, LV_ALIGN_TOP_MID, 0, 52);
 
   s_wday_lbl = ui_create_cn_label(s_left_card, "星期--", th->text_muted, false);
-  lv_obj_align(s_wday_lbl, LV_ALIGN_TOP_MID, 0, 110);
+  lv_obj_align(s_wday_lbl, LV_ALIGN_TOP_MID, 0, 74);
 
   s_weather_lbl = ui_create_cn_label(s_left_card, "天气", th->primary, false);
-  lv_obj_align(s_weather_lbl, LV_ALIGN_TOP_MID, 0, 144);
+  lv_obj_align(s_weather_lbl, LV_ALIGN_TOP_MID, 0, 101);
 
   s_temp_lbl = ui_create_cn_label(s_left_card, "--℃", th->text, true);
-  lv_obj_align(s_temp_lbl, LV_ALIGN_TOP_MID, 0, 166);
+  lv_obj_align(s_temp_lbl, LV_ALIGN_TOP_MID, 0, 123);
 
   s_stale_lbl = ui_create_cn_label(s_left_card, "", th->warn, false);
-  lv_obj_align(s_stale_lbl, LV_ALIGN_BOTTOM_MID, 0, -4);
-  lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_align(s_stale_lbl, LV_ALIGN_TOP_MID, 0, 176);
 
   // --- Center lulu panel (120,32) 240x224 ---
   s_center_panel = lv_obj_create(s_scr);
@@ -630,10 +636,11 @@ void ui_home_apply_theme(bool night) {
   lv_obj_set_style_border_color(s_bot_bar, th->border, 0);
 
   ui_style_card(s_left_card, th, 14);
+  lv_obj_set_style_pad_all(s_left_card, 0, 0);
   ui_style_card(s_right_card, th, 14);
 
   lv_obj_set_style_text_color(s_time_lbl, th->clock, 0);
-  lv_obj_set_style_text_color(s_ampm_lbl, th->text_muted, 0);
+  lv_obj_set_style_text_color(s_range_lbl, th->text_muted, 0);
   lv_obj_set_style_text_color(s_date_lbl, th->text, 0);
   lv_obj_set_style_text_color(s_wday_lbl, th->text_muted, 0);
   lv_obj_set_style_text_color(s_weather_lbl, th->primary, 0);
@@ -723,58 +730,82 @@ void ui_home_refresh(void) {
   char dbuf[32];
   if (box_time_synced() || tm_now.tm_year >= 120) {
     int hh = tm_now.tm_hour;
+    const char *ampm = prefs.use_24h ? "" : (hh >= 12 ? " PM" : " AM");
     if (!prefs.use_24h) {
-      lv_label_set_text(s_ampm_lbl, hh >= 12 ? "PM" : "AM");
       hh = hh % 12;
       if (hh == 0) hh = 12;
-    } else {
-      lv_label_set_text(s_ampm_lbl, "");
     }
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d", hh, tm_now.tm_min);
     lv_label_set_text(s_time_lbl, tbuf);
     snprintf(dbuf, sizeof(dbuf), "%d月%d日", tm_now.tm_mon + 1, tm_now.tm_mday);
     lv_label_set_text(s_date_lbl, dbuf);
-    lv_label_set_text(s_wday_lbl, weekday_cn(tm_now.tm_wday));
+    snprintf(dbuf, sizeof(dbuf), "%s%s", weekday_cn(tm_now.tm_wday), ampm);
+    lv_label_set_text(s_wday_lbl, dbuf);
     if (s_clock_modal_time) lv_label_set_text(s_clock_modal_time, tbuf);
     if (s_clock_modal_date) {
-      snprintf(dbuf, sizeof(dbuf), "%d月%d日 %s", tm_now.tm_mon + 1, tm_now.tm_mday, weekday_cn(tm_now.tm_wday));
+      snprintf(dbuf, sizeof(dbuf), "%d月%d日 %s%s", tm_now.tm_mon + 1, tm_now.tm_mday, weekday_cn(tm_now.tm_wday), ampm);
       lv_label_set_text(s_clock_modal_date, dbuf);
     }
   } else {
     lv_label_set_text(s_time_lbl, "--:--");
-    lv_label_set_text(s_ampm_lbl, "");
+    if (s_clock_modal_time) lv_label_set_text(s_clock_modal_time, "--:--");
+    if (s_clock_modal_date) lv_label_set_text(s_clock_modal_date, "对时中");
     lv_label_set_text(s_date_lbl, "对时中…");
     lv_label_set_text(s_wday_lbl, "");
   }
 
-  // Weather
+  // Only use observations for the selected city, including after a reboot.
   box_weather_t w;
   box_sync_get_weather(&w);
-  if (w.valid) {
-    char wb[32];
-    snprintf(wb, sizeof(wb), "%s", w.desc[0] ? w.desc : weather_icon_cn(w.icon));
-    lv_label_set_text(s_weather_lbl, wb);
-    snprintf(wb, sizeof(wb), "%d℃", (int)w.temp_c);
-    lv_label_set_text(s_temp_lbl, wb);
-    if (w.stale) {
-      char sb[32];
-      time_t ut = (time_t)w.updated_epoch;
-      struct tm utm;
-      localtime_r(&ut, &utm);
-      if (w.updated_epoch > 0) {
-        snprintf(sb, sizeof(sb), "离线 %02d:%02d", utm.tm_hour, utm.tm_min);
-      } else {
-        snprintf(sb, sizeof(sb), "离线");
-      }
-      lv_label_set_text(s_stale_lbl, sb);
-      lv_obj_clear_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+  const char *city = prefs.weather_city;
+  bool matches = !w.city[0] || strcmp(w.city, city) == 0;
+  bool stale = !wifi_ok || (matches && w.stale);
+  char summary[96], details[256];
+  lv_obj_set_style_text_color(s_stale_lbl, stale ? th->warn : th->text_muted, 0);
+  if (matches && w.valid) {
+    const char *desc = w.desc[0] ? w.desc : weather_icon_cn(w.icon);
+    snprintf(summary, sizeof(summary), "%s %s", city, desc);
+    lv_label_set_text(s_weather_lbl, summary);
+    snprintf(summary, sizeof(summary), "%d℃", w.temp_c);
+    lv_label_set_text(s_temp_lbl, summary);
+    summary[0] = '\0';
+    if (w.details) snprintf(summary, sizeof(summary), "%d～%d℃", w.low_c, w.high_c);
+    lv_label_set_text(s_range_lbl, summary);
+    if (stale) {
+      lv_label_set_text(s_stale_lbl, "缓存天气");
     } else {
-      lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+      summary[0] = '\0';
+      if (w.details) snprintf(summary, sizeof(summary), "湿度 %d%%", w.humidity);
+      lv_label_set_text(s_stale_lbl, summary);
+    }
+    if (s_forecast) {
+      char stamp[40] = "";
+      if (w.updated_epoch > 0) {
+        time_t t = (time_t)w.updated_epoch;
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(stamp, sizeof(stamp), "%m/%d %H:%M", &tm);
+      }
+      char extra[128] = "";
+      if (w.details)
+        snprintf(extra, sizeof(extra), "体感 %d℃   湿度 %d%%   风速 %d km/h\n"
+                 "当日 %d～%d℃   最高降水概率 %d%%",
+                 w.feels_c, w.humidity, w.wind_kmh, w.low_c, w.high_c, w.rain_pct);
+      snprintf(details, sizeof(details), "%s%s   %s %d℃\n%s\n%s %s",
+               city, box_weather_district(city), desc, w.temp_c, extra,
+               stale ? "缓存" : "更新", stamp);
+      lv_label_set_text(s_forecast, details);
     }
   } else {
-    lv_label_set_text(s_weather_lbl, "天气");
+    const char *state = !wifi_ok ? "等待联网" : stale ? "稍后重试" : "更新中";
+    lv_label_set_text(s_weather_lbl, city);
     lv_label_set_text(s_temp_lbl, "--℃");
-    lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(s_range_lbl, "");
+    lv_label_set_text(s_stale_lbl, state);
+    if (s_forecast) {
+      snprintf(details, sizeof(details), "%s%s\n天气%s", city, box_weather_district(city), state);
+      lv_label_set_text(s_forecast, details);
+    }
   }
 
   // Right interact panel: love days & daily quote
