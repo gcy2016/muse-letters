@@ -10,7 +10,7 @@ ESP32-S3 语音终端 + 游戏本语音网关。**规矩（2026-12-19 噜噜小�
    - 大脑 DeepSeek 官方 API `deepseek-chat`，工具分流：直答 / Tavily 联网搜（天气 Open-Meteo）/ 转交小miu（AI_Corp 中继帖）
    - TTS 微软 edge-tts `zh-CN-XiaoxiaoNeural` 流式分句合成
    - 计时器纯本地逻辑
-4. 输出：MP3 流回盒子 → I2S1（`DIN=GPIO7 BCLK=GPIO15 LRC=GPIO16`，1.4.2 起锁死 `44.1 kHz / 16-bit / 立体声` 线性重采样输出）一拖二并联 → 自制蓝牙发射器 `MINI D1 ESP32`（`bt-tx-firmware/`，经典蓝牙 A2DP Source 连哈曼卡顿 Onyx Studio 7，静音保活不休眠不吞首字）+ `GY-PCM5102A` 有线 AUX 兜底；`GPIO4 → MINI D1 GPIO32` 供触摸屏设置页一键切换蓝牙/有线
+4. 输出：MP3 流回盒子 → I2S1（`DIN=GPIO7 BCLK=GPIO15 LRC=GPIO16`，1.4.2 起锁死 `44.1 kHz / 16-bit / 立体声` 线性重采样输出）一拖二并联 → 自制蓝牙发射器 `ESP-WROOM-32E`（52×28 30P 已焊排针款，`bt-tx-firmware/`，经典蓝牙 A2DP Source 连哈曼卡顿 Onyx Studio 7，静音保活不休眠不吞首字）+ `GY-PCM5102A` 有线 AUX 兜底；`GPIO4 → 发射板 GPIO32` 供触摸屏设置页一键切换蓝牙/有线
 5. 放歌：腾讯云函数 music-fetcher（咪咕渠道）短链直拉，代码不在本仓，位置见 file-storage 清单说明
 6. 显示：MSP3526 3.5 寸 IPS（ST7796U 480x320 横屏 SPI + FT6336U I2C0 触摸），驱动 `firmware/main/screen.c`（CS=10 RESET=8 DC=9 MOSI=11 SCK=12 BL=17；触摸 SCL=21 SDA=18 INT=14 RST=13），状态界面 ready/listening/thinking/speaking/follow-up
 
@@ -28,13 +28,13 @@ cd firmware && idf.py set-target esp32s3 && idf.py build
 ```
 版本号在 `sdkconfig.defaults` 与 `sdkconfig` 两处 `CONFIG_APP_PROJECT_VER`，改版两处一起改（set-target 会用 defaults 重生成）。
 
-2. 自制蓝牙发射器固件 `bt-tx-firmware/`（ESP-IDF v5.3.x，目标 `esp32`，用于 MINI D1 ESP32）：
+2. 自制蓝牙发射器固件 `bt-tx-firmware/`（ESP-IDF v5.3.x，目标 `esp32`，用于 `ESP-WROOM-32E` 30P 已焊排针款 / 亦兼容 MINI D1 ESP32）：
 ```
 . $IDF_PATH/export.sh
 cd bt-tx-firmware && idf.py set-target esp32 && idf.py menuconfig   # 填哈曼蓝牙名或 MAC
 idf.py build
 ```
-详见 `bt-tx-firmware/README.md`（刷机时务必先拔掉 MINI D1 的 5V 供电杜邦线防倒灌）。
+详见 `bt-tx-firmware/README.md`（刷机时务必先拔掉发射板的 5V 供电杜邦线防倒灌）。
 
 ## 密钥注入（本仓不存任何密钥）
 - `firmware/main/certs/privkey.pem` 已剔除：盒子 HTTPS 自签私钥，构建前放回（原件在 file-storage 草稿包）；`servercert.pem/relay-ca.pem/ota-sign.pub.pem` 为公钥/证书保留
