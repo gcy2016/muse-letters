@@ -119,6 +119,7 @@ static void disp_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
 static void indev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
   (void)drv;
   int x = 0, y = 0;
+  data->continue_reading = screen_touch_poll();
   bool pressed = screen_touch_read(&x, &y);
   if (pressed) {
     if (x < 0) x = 0;
@@ -130,6 +131,7 @@ static void indev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
       s_ptr_down = true;
       s_sx = x;
       s_sy = y;
+      ESP_LOGI(TAG, "touch DOWN: mapped=(%d,%d) page=%d", x, y, (int)s_page);
     }
     s_lx = x;
     s_ly = y;
@@ -145,6 +147,7 @@ static void indev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
       int dy = s_ly - s_sy;
       int adx = dx < 0 ? -dx : dx;
       int ady = dy < 0 ? -dy : dy;
+      ESP_LOGI(TAG, "touch UP: mapped=(%d,%d) dx=%d dy=%d", s_lx, s_ly, dx, dy);
 
       if (s_page == UI_PAGE_HOME && !ui_quick_drawer_is_open()) {
         if (adx >= 40 && adx > 2 * ady) {

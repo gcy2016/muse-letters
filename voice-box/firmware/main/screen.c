@@ -1,5 +1,6 @@
 #include "screen.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -8,7 +9,9 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -37,7 +40,7 @@ static const char *TAG = "screen";
 #define BL_LEDC_MODE    LEDC_LOW_SPEED_MODE
 #define BL_LEDC_TIMER   LEDC_TIMER_0
 #define BL_LEDC_CHANNEL LEDC_CHANNEL_0
-#define BL_LEDC_FREQ_HZ 5000
+#define BL_LEDC_FREQ_HZ 20000
 #define BL_LEDC_RES     LEDC_TIMER_10_BIT
 #define BL_DUTY_MAX     ((1 << 10) - 1)
 
@@ -50,6 +53,19 @@ static DMA_ATTR uint16_t s_tx_buf[SCREEN_W * 2];
 static bool s_bl_ready;
 static int s_bl_pct = 80;
 static bool s_ledc_ok;
+static bool s_bl_steady;
+
+static void touch_start(void);
+
+static esp_err_t ft_read(uint8_t reg, uint8_t *data, size_t len) {
+  return i2c_master_transmit_receive(s_touch, &reg, 1, data, len, 25);
+}
+
+static esp_err_t ft_write_reg(uint8_t reg, uint8_t val) {
+  if (s_touch == NULL) return ESP_ERR_INVALID_STATE;
+  uint8_t tx[2] = {reg, val};
+  return i2c_master_transmit(s_touch, tx, sizeof(tx), 50);
+}
 
 static inline uint16_t swap16(uint16_t c) { return (uint16_t)((c << 8) | (c >> 8)); }
 
@@ -142,6 +158,8 @@ static void backlight_init(void) {
     ESP_LOGW(TAG, "ledc channel init failed; falling back to GPIO backlight");
     return;
   }
+  // GPIO17 runs alongside touch SDA on this harness. Use the weakest drive.
+  gpio_set_drive_capability(PIN_BL, GPIO_DRIVE_CAP_0);
   s_ledc_ok = true;
 }
 
@@ -156,27 +174,45 @@ static uint32_t pct_to_duty(int pct) {
   return duty;
 }
 
-void screen_set_brightness(int pct) {
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  s_bl_pct = pct;
-  if (!s_bl_ready) return;
+// Serialize the UI slider and touch recovery. 100% must be DC, since even a
+// duty of 1023/1024 still toggles the LED line.
+static void backlight_apply(int pct) {
   if (s_ledc_ok) {
-    uint32_t duty = pct_to_duty(pct);
-    ledc_set_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL, duty);
-    ledc_update_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL);
+    if (pct == 0 || pct == 100 || s_bl_steady) {
+      ledc_stop(BL_LEDC_MODE, BL_LEDC_CHANNEL, pct > 0);
+    } else {
+      ledc_set_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL, pct_to_duty(pct));
+      ledc_update_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL);
+    }
   } else {
     gpio_set_level(PIN_BL, pct > 0 ? 1 : 0);
   }
 }
 
-int screen_get_brightness(void) { return s_bl_pct; }
+static void backlight_set(int pct, bool enable) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  scr_lock();
+  if (enable) s_bl_ready = true;
+  if (pct != s_bl_pct) s_bl_steady = false;
+  s_bl_pct = pct;
+  if (s_bl_ready) backlight_apply(pct);
+  scr_unlock();
+}
+
+void screen_set_brightness(int pct) { backlight_set(pct, false); }
+
+int screen_get_brightness(void) {
+  scr_lock();
+  int pct = s_bl_steady && s_bl_pct > 0 ? 100 : s_bl_pct;
+  scr_unlock();
+  return pct;
+}
 
 void screen_backlight_enable(int pct) {
-  s_bl_ready = true;
-  screen_set_brightness(pct);
-  ESP_LOGI(TAG, "backlight enabled at %d%% (%s)", s_bl_pct,
-           s_ledc_ok ? "PWM 5kHz" : "GPIO");
+  backlight_set(pct, true);
+  ESP_LOGI(TAG, "backlight enabled at %d%% (PWM timer %d Hz)", s_bl_pct,
+           s_ledc_ok ? BL_LEDC_FREQ_HZ : 0);
 }
 
 static void rect_locked(int x, int y, int w, int h, uint16_t c) {
@@ -384,7 +420,7 @@ bool screen_init(void) {
     i2c_device_config_t dc = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = 0x38,
-        .scl_speed_hz = 100000,
+        .scl_speed_hz = 50000,
     };
     if (i2c_master_bus_add_device(s_i2c, &dc, &s_touch) != ESP_OK) {
       ESP_LOGW(TAG, "touch add fail");
@@ -400,6 +436,31 @@ bool screen_init(void) {
   };
   gpio_config(&ti);
 #endif
+
+  if (s_i2c != NULL && s_touch != NULL) {
+    int tint_lvl = (PIN_TINT >= 0) ? gpio_get_level(PIN_TINT) : -1;
+    esp_err_t pr = i2c_master_probe(s_i2c, 0x38, 50);
+    if (pr == ESP_OK) {
+      ESP_LOGI(TAG, "touch I2C0 addr=0x38 tint=%d (polling)", tint_lvl);
+    } else {
+      int found = 0;
+      char addrs[96] = {0};
+      int off = 0;
+      for (uint16_t a = 0x08; a <= 0x77; a++) {
+        if (i2c_master_probe(s_i2c, a, 15) == ESP_OK) {
+          found++;
+          if (off < (int)sizeof(addrs) - 6) {
+            off += snprintf(addrs + off, sizeof(addrs) - (size_t)off, "0x%02X ", a);
+          }
+        }
+      }
+      ESP_LOGW(TAG, "FT6336U NACK at 0x38 (%s); i2c0 scan found=%d [%s] sda=%d scl=%d rst_gpio=%d tint=%d",
+               esp_err_to_name(pr), found, found ? addrs : "none",
+               gpio_get_level(PIN_TSDA), gpio_get_level(PIN_TSCL),
+               PIN_TRST, tint_lvl);
+    }
+    touch_start();
+  }
 
   ESP_LOGI(TAG, "ST7796U ready %dx%d (rot=%d, %dMHz single SPI, err=%d, BL deferred)",
            SCREEN_W, SCREEN_H, CONFIG_VOICE_LCD_ROTATION,
@@ -472,15 +533,189 @@ void screen_status(const char *title, const char *l1, const char *l2) {
   scr_unlock();
 }
 
-bool screen_touch_read_raw(int *rx, int *ry) {
-  if (s_touch == NULL || rx == NULL || ry == NULL) return false;
-  uint8_t reg = 0x02, buf[5] = {0};
-  if (i2c_master_transmit_receive(s_touch, &reg, 1, buf, 5, 50) != ESP_OK) {
+// The controller can ACK every transaction yet return only zeroes. Check its
+// identity independently of TD_STATUS (zero is also a perfectly valid idle).
+#define FT_CHIP_ID 0x64
+#define FT_HEALTH_US 500000
+#define FT_POLL_MS 8
+
+typedef struct {
+  int16_t x, y;
+} touch_point_t;
+
+static const touch_point_t released = {-1, -1};
+static QueueHandle_t s_points;
+static touch_point_t s_current = {-1, -1};  // LVGL task only
+
+// Only probe the bus at boot. After a failed read, IDF 5.3.6's probe
+// path can run the RX ISR with no destination. Use a normal ID read.
+static esp_err_t ft_check_chip(void) {
+  uint8_t id = 0;
+  esp_err_t err = ft_read(0xA3, &id, 1);
+  if (err != ESP_OK) return err;
+  return id == FT_CHIP_ID ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+static bool ft_configure(void) {
+  if (ft_check_chip() != ESP_OK) return false;
+  uint8_t vid = 0, ctrl = 0xff;
+  if (ft_read(0xA8, &vid, 1) != ESP_OK || vid == 0 || vid == 0xff) return false;
+  // Keep active between taps. A failed write need not disable usable input.
+  if (ft_write_reg(0x86, 0) != ESP_OK || ft_read(0x86, &ctrl, 1) != ESP_OK || ctrl != 0) {
+    ESP_LOGW(TAG, "FT6336U active mode not confirmed");
+  }
+  ESP_LOGI(TAG, "FT6336U ready chip=0x%02X vendor=0x%02X ctrl=%d", FT_CHIP_ID, vid, ctrl);
+  return true;
+}
+
+static bool ft_reset(void) {
+  i2c_master_bus_reset(s_i2c);
+#if PIN_TRST >= 0
+  gpio_set_level(PIN_TRST, 0);
+  vTaskDelay(pdMS_TO_TICKS(35));
+  gpio_set_level(PIN_TRST, 1);
+#endif
+  vTaskDelay(pdMS_TO_TICKS(500));
+  return ft_configure();
+}
+
+static void backlight_hold_steady(void) {
+  scr_lock();
+  if (s_bl_ready && s_ledc_ok && !s_bl_steady && s_bl_pct > 0 && s_bl_pct < 100) {
+    s_bl_steady = true;
+    backlight_apply(s_bl_pct);
+    ESP_LOGW(TAG, "touch unstable: hold backlight high until brightness changes");
+  }
+  scr_unlock();
+}
+
+// Read status and the first contact in one transaction. Never clamp a corrupt
+// (4095,4095) report into a click on the button in the corner.
+static bool ft_sample(touch_point_t *point) {
+  uint8_t buf[7];
+  if (ft_read(0, buf, sizeof(buf)) != ESP_OK) return false;
+  unsigned count = buf[2] & 0x0f;
+  if (count == 0) {
+    *point = released;
+    return true;
+  }
+  int x = ((buf[3] & 0x0f) << 8) | buf[4];
+  int y = ((buf[5] & 0x0f) << 8) | buf[6];
+  unsigned event = buf[3] >> 6;
+  if (count > 2 || (event != 0 && event != 2) || x >= 320 || y >= 480) return false;
+  *point = (touch_point_t){x, y};
+  return true;
+}
+
+// Keep polling while LVGL is busy flushing SPI. Queue changes, not identical
+// samples from a long press. Reserve space for a release during a fast swipe.
+static void ft_publish(touch_point_t p) {
+  static touch_point_t last = {-1, -1};
+  if (last.x == p.x && last.y == p.y) return;
+  if (p.x >= 0 && uxQueueSpacesAvailable(s_points) <= 1) return;
+  if (xQueueSend(s_points, &p, 0) == pdTRUE) last = p;
+}
+
+static void touch_task(void *arg) {
+  (void)arg;
+  bool ready = ft_configure();
+  bool seen = ready;
+  unsigned errors = 0, bad_ids = 0, samples = 0, dropped = 0;
+  int64_t next_check = esp_timer_get_time() + FT_HEALTH_US;
+  int64_t last_fault = 0, next_reset = 0;
+  for (;;) {
+    int64_t now = esp_timer_get_time();
+    if (ready && now >= next_check) {
+      bad_ids = ft_check_chip() == ESP_OK ? 0 : bad_ids + 1;
+      next_check = now + FT_HEALTH_US;
+    }
+    if (ready && (errors >= 5 || bad_ids >= 2)) {
+      // A short NACK burst can end before the next GUI refresh. Try the
+      // bus first, without releasing a held finger or resetting the panel.
+      i2c_master_bus_reset(s_i2c);
+      touch_point_t retry;
+      esp_err_t id_status = ft_check_chip();
+      if (id_status == ESP_OK && ft_sample(&retry)) {
+        ft_publish(retry);
+        errors = bad_ids = 0;
+        next_check = now + FT_HEALTH_US;
+        vTaskDelay(pdMS_TO_TICKS(FT_POLL_MS));
+        continue;
+      }
+      ft_publish(released);
+      ESP_LOGW(TAG, "touch lost: errors=%u bad_id=%u id_read=%s sda=%d scl=%d",
+               errors, bad_ids, esp_err_to_name(id_status), gpio_get_level(PIN_TSDA),
+               gpio_get_level(PIN_TSCL));
+      if (id_status == ESP_ERR_INVALID_RESPONSE && last_fault && now - last_fault < 30000000) {
+        backlight_hold_steady();
+      }
+      last_fault = now;
+      ready = false;
+      // Allow a loose connection to recover without holding RESET low.
+      next_reset = (id_status == ESP_ERR_INVALID_RESPONSE) ? now : now + 250000;
+    }
+    if (!ready) {
+      // Poll for reconnection even during reset backoff. A transient outage
+      // should not leave the next tap waiting for a multi-second sleep.
+      if (now >= next_reset) {
+        ready = ft_reset();
+        next_reset = esp_timer_get_time() + 2500000;
+        if (!ready) {
+          esp_err_t id_status = ft_check_chip();
+          ESP_LOGW(TAG, "touch offline: id_read=%s sda=%d scl=%d",
+                   esp_err_to_name(id_status), gpio_get_level(PIN_TSDA), gpio_get_level(PIN_TSCL));
+          if (seen && id_status == ESP_ERR_INVALID_RESPONSE) backlight_hold_steady();
+        }
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        ready = ft_configure();
+      }
+      if (ready) seen = true;
+      errors = bad_ids = 0;
+      next_check = esp_timer_get_time() + FT_HEALTH_US;
+      continue;
+    }
+    touch_point_t p;
+    if (ft_sample(&p)) {
+      ft_publish(p);
+      errors = 0;
+    } else {
+      ++errors;
+      ++dropped;
+    }
+    if (++samples == 1000) {
+      ESP_LOGI(TAG, "touch first 1000 polls: dropped=%u", dropped);
+    }
+    vTaskDelay(pdMS_TO_TICKS(FT_POLL_MS));
+  }
+}
+
+static void touch_start(void) {
+  s_points = xQueueCreate(16, sizeof(touch_point_t));
+  // Keep I2C receive buffers in internal RAM on the bus ISR's core.
+  if (!s_points || xTaskCreatePinnedToCore(touch_task, "ft6336", 4096, NULL, 4, NULL,
+                                           xPortGetCoreID()) != pdPASS) {
+    if (s_points) vQueueDelete(s_points);
+    s_points = NULL;
+    ESP_LOGW(TAG, "touch task allocation failed, using direct polling");
+  }
+}
+
+// Only the LVGL input callback advances the queue. The calibration page
+// reads both raw and mapped coordinates from this exact same sample.
+bool screen_touch_poll(void) {
+  if (!s_points) {
+    if (!s_touch || !ft_sample(&s_current)) s_current = released;
     return false;
   }
-  if ((buf[0] & 0x0F) == 0) return false;
-  *rx = ((buf[1] & 0x0F) << 8) | buf[2];
-  *ry = ((buf[3] & 0x0F) << 8) | buf[4];
+  if (xQueueReceive(s_points, &s_current, 0) != pdTRUE) return false;
+  return uxQueueMessagesWaiting(s_points) != 0;
+}
+
+bool screen_touch_read_raw(int *rx, int *ry) {
+  if (!rx || !ry || s_current.x < 0) return false;
+  *rx = s_current.x;
+  *ry = s_current.y;
   return true;
 }
 

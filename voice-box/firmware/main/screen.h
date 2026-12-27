@@ -38,7 +38,9 @@ void screen_rect(int x, int y, int w, int h, uint16_t c);
 void screen_text(int x, int y, const char *s, uint16_t fg, uint16_t bg, int scale);
 void screen_status(const char *title, const char *line1, const char *line2);
 
-// Read capacitive touch coordinates already transformed to current rotation.
+// Advance one sample in the LVGL input callback. True if more are buffered.
+bool screen_touch_poll(void);
+// Read the current sample already transformed to the current rotation.
 bool screen_touch_read(int *x, int *y);
 // Read raw FT6336U coordinates (for touch calibration diagnostic screen).
 bool screen_touch_read_raw(int *rx, int *ry);
