@@ -31,6 +31,7 @@ typedef struct {
   bool backlight_pwm_ok;        // false hides brightness controls in UI
   char weather_city[32];        // UTF-8 city name (default "重庆")
   char love_start_date[16];     // "YYYY-MM-DD" or empty to hide row
+  bool bt_tx_en;                // true = MINI D1 BT wireless ON, false = wired AUX
 } box_prefs_t;
 
 esp_err_t box_prefs_init(void);
@@ -50,6 +51,7 @@ esp_err_t box_prefs_set_msg_tone(bool en);
 esp_err_t box_prefs_set_backlight_pwm_ok(bool ok);
 esp_err_t box_prefs_set_weather_city(const char *city);
 esp_err_t box_prefs_set_love_start_date(const char *ymd);
+esp_err_t box_prefs_set_bt_tx_en(bool en);
 
 // Returns true if night mode is active at `now` (if NULL, uses localtime).
 bool box_prefs_is_night_now(const struct tm *now);

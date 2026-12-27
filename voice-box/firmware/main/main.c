@@ -147,6 +147,7 @@ void app_main(void) {
   audio_hal_set_prompt_tone_en(prefs.prompt_tone_en);
   audio_hal_set_msg_tone_en(prefs.msg_tone_en);
   audio_hal_set_mic_muted(prefs.mic_muted);
+  audio_hal_set_bt_tx_en(prefs.bt_tx_en);
 
   voice_config_init();
   wol_init();

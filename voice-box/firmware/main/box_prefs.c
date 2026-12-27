@@ -1,5 +1,6 @@
 #include "box_prefs.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,6 +32,7 @@ static void prefs_defaults(box_prefs_t *p) {
   p->backlight_pwm_ok = true;
   strlcpy(p->weather_city, "重庆", sizeof(p->weather_city));
   p->love_start_date[0] = '\0';
+  p->bt_tx_en = true;
 }
 
 static void prefs_clamp(box_prefs_t *p) {
@@ -68,15 +70,18 @@ esp_err_t box_prefs_init(void) {
   nvs_handle_t h;
   if (nvs_open(PREFS_NS, NVS_READONLY, &h) == ESP_OK) {
     box_prefs_t tmp;
+    prefs_defaults(&tmp);
     size_t len = sizeof(tmp);
-    if (nvs_get_blob(h, PREFS_KEY, &tmp, &len) == ESP_OK && len == sizeof(tmp)) {
+    if (nvs_get_blob(h, PREFS_KEY, &tmp, &len) == ESP_OK &&
+        (len == sizeof(tmp) || len == offsetof(box_prefs_t, bt_tx_en))) {
       s_prefs = tmp;
       prefs_clamp(&s_prefs);
     }
     nvs_close(h);
   }
-  ESP_LOGI(TAG, "prefs loaded: vol=%u br=%u night_mode=%u (%02u:%02u-%02u:%02u) city=%s",
-           s_prefs.volume_pct, s_prefs.brightness_pct, s_prefs.night_mode,
+  ESP_LOGI(TAG, "prefs loaded: vol=%u br=%u bt_tx=%d night_mode=%u (%02u:%02u-%02u:%02u) city=%s",
+           s_prefs.volume_pct, s_prefs.brightness_pct, (int)s_prefs.bt_tx_en,
+           s_prefs.night_mode,
            s_prefs.night_start_min / 60, s_prefs.night_start_min % 60,
            s_prefs.night_end_min / 60, s_prefs.night_end_min % 60,
            s_prefs.weather_city);
@@ -127,6 +132,7 @@ esp_err_t box_prefs_set_weather_city(const char *city) {
 esp_err_t box_prefs_set_love_start_date(const char *ymd) {
   SET_FIELD_BODY(strlcpy(s_prefs.love_start_date, ymd ? ymd : "", sizeof(s_prefs.love_start_date)));
 }
+esp_err_t box_prefs_set_bt_tx_en(bool en) { SET_FIELD_BODY(s_prefs.bt_tx_en = en); }
 
 bool box_prefs_is_night_now(const struct tm *now) {
   box_prefs_t p;

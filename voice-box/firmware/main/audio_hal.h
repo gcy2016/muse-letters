@@ -43,6 +43,11 @@ bool audio_hal_is_mic_muted(void);
 void audio_hal_set_prompt_tone_en(bool en);
 void audio_hal_set_msg_tone_en(bool en);
 
+// External MINI D1 ESP32 Bluetooth A2DP transmitter enable (GPIO4 -> MINI D1 GPIO32).
+// true = wireless Bluetooth active; false = disconnect Bluetooth for wired AUX mode.
+void audio_hal_set_bt_tx_en(bool en);
+bool audio_hal_get_bt_tx_en(void);
+
 // Read 16-bit signed mono PCM samples from mic (16 kHz).
 esp_err_t audio_hal_mic_read(int16_t *dst, size_t max_samples,
                              size_t *out_samples, uint32_t timeout_ms);

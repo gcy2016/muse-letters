@@ -5,6 +5,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
@@ -26,10 +27,19 @@ static i2c_master_dev_handle_t s_es7210_dev;
 static uint32_t s_spk_rate = 16000;
 static uint8_t s_spk_channels = 1;
 static bool s_tx_enabled;
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+#define AUDIO_SPK_HW_RATE 44100U
+static uint32_t s_rs_phase = 0;  // 16.16 fixed-point position in current chunk
+static bool s_rs_has_prev = false;
+static int16_t s_rs_prev_l = 0;
+static int16_t s_rs_prev_r = 0;
+#endif
 static volatile int s_vol_pct = CONFIG_VOICE_SPK_VOLUME_PCT;
 static volatile bool s_mic_muted = false;
 static volatile bool s_prompt_tone_en = true;
 static volatile bool s_msg_tone_en = true;
+static volatile bool s_bt_tx_en = true;
+static bool s_bt_tx_gpio_ready = false;
 #if CONFIG_VOICE_MIC_ES7210
 static bool s_es7210_ready = false;
 static SemaphoreHandle_t s_es7210_mutex;
@@ -283,9 +293,15 @@ static esp_err_t init_spk_i2s(void) {
                       "new tx chan");
 
   i2s_std_config_t std_cfg = {
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+      .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_SPK_HW_RATE),
+      .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                      I2S_SLOT_MODE_STEREO),
+#else
       .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(s_spk_rate),
       .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
                                                       I2S_SLOT_MODE_MONO),
+#endif
       .gpio_cfg =
           {
               .mclk = I2S_GPIO_UNUSED,
@@ -301,27 +317,52 @@ static esp_err_t init_spk_i2s(void) {
                   },
           },
   };
-  // Use I2S_STD_SLOT_BOTH with I2S_SLOT_MODE_MONO so ESP32-S3 hardware
-  // duplicates the mono sample to both L and R slots, avoiding silent/attenuated
-  // output regardless of the output device's channel selection
-  // (MAX98357A SD_MODE pin, or a stereo DAC such as the PCM5102A).
+  // Use I2S_STD_SLOT_BOTH so both L and R channels are driven cleanly for
+  // stereo targets (MINI D1 ESP32 I2S-slave A2DP TX + PCM5102A DAC) and mono amps.
   std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
 
   ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx_chan, &std_cfg), TAG,
                       "init tx std");
   ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx_chan), TAG, "enable tx");
   s_tx_enabled = true;
-#if CONFIG_VOICE_SPK_OUT_DAC
-  ESP_LOGI(TAG, "PCM5102 DAC TX ready (line out): DIN=%d BCLK=%d LRC=%d (vol=%d%%)",
-#else
-  ESP_LOGI(TAG, "MAX98357A TX ready: DIN=%d BCLK=%d LRC=%d (vol=%d%%)",
-#endif
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+  ESP_LOGI(TAG,
+           "I2S1 TX ready (fixed 44.1kHz stereo -> MINI D1 BT + PCM5102A): DIN=%d BCLK=%d LRC=%d (vol=%d%%)",
            CONFIG_VOICE_SPK_I2S_DIN_GPIO, CONFIG_VOICE_SPK_I2S_BCLK_GPIO,
            CONFIG_VOICE_SPK_I2S_LRC_GPIO, CONFIG_VOICE_SPK_VOLUME_PCT);
+#elif CONFIG_VOICE_SPK_OUT_DAC
+  ESP_LOGI(TAG, "PCM5102 DAC TX ready (line out): DIN=%d BCLK=%d LRC=%d (vol=%d%%)",
+           CONFIG_VOICE_SPK_I2S_DIN_GPIO, CONFIG_VOICE_SPK_I2S_BCLK_GPIO,
+           CONFIG_VOICE_SPK_I2S_LRC_GPIO, CONFIG_VOICE_SPK_VOLUME_PCT);
+#else
+  ESP_LOGI(TAG, "MAX98357A TX ready: DIN=%d BCLK=%d LRC=%d (vol=%d%%)",
+           CONFIG_VOICE_SPK_I2S_DIN_GPIO, CONFIG_VOICE_SPK_I2S_BCLK_GPIO,
+           CONFIG_VOICE_SPK_I2S_LRC_GPIO, CONFIG_VOICE_SPK_VOLUME_PCT);
+#endif
   return ESP_OK;
 }
 
+static void init_bt_tx_gpio(void) {
+#if CONFIG_VOICE_BT_TX_EN_GPIO >= 0
+  if (s_bt_tx_gpio_ready) return;
+  gpio_config_t cfg = {
+      .pin_bit_mask = 1ULL << CONFIG_VOICE_BT_TX_EN_GPIO,
+      .mode = GPIO_MODE_OUTPUT,
+      .pull_up_en = GPIO_PULLUP_DISABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+  if (gpio_config(&cfg) == ESP_OK) {
+    s_bt_tx_gpio_ready = true;
+    gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, s_bt_tx_en ? 1 : 0);
+    ESP_LOGI(TAG, "BT TX enable GPIO%d initialized -> %s",
+             CONFIG_VOICE_BT_TX_EN_GPIO, s_bt_tx_en ? "ON (wireless)" : "OFF (wired)");
+  }
+#endif
+}
+
 esp_err_t audio_hal_init(void) {
+  init_bt_tx_gpio();
 #if CONFIG_VOICE_MIC_ES7210
   if (s_es7210_mutex == NULL) {
     s_es7210_mutex = xSemaphoreCreateMutex();
@@ -384,6 +425,22 @@ bool audio_hal_is_mic_muted(void) { return s_mic_muted; }
 void audio_hal_set_prompt_tone_en(bool en) { s_prompt_tone_en = en; }
 
 void audio_hal_set_msg_tone_en(bool en) { s_msg_tone_en = en; }
+
+void audio_hal_set_bt_tx_en(bool en) {
+  s_bt_tx_en = en;
+#if CONFIG_VOICE_BT_TX_EN_GPIO >= 0
+  if (!s_bt_tx_gpio_ready) {
+    init_bt_tx_gpio();
+  }
+  if (s_bt_tx_gpio_ready) {
+    gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, en ? 1 : 0);
+    ESP_LOGI(TAG, "BT TX enable (GPIO%d) -> %s",
+             CONFIG_VOICE_BT_TX_EN_GPIO, en ? "ON (wireless)" : "OFF (wired)");
+  }
+#endif
+}
+
+bool audio_hal_get_bt_tx_en(void) { return s_bt_tx_en; }
 
 esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
                                 size_t max_samples, size_t *out_samples,
@@ -492,6 +549,21 @@ esp_err_t audio_hal_spk_set_format(uint32_t sample_rate, uint8_t channels) {
     return ESP_ERR_INVALID_ARG;
   }
   spk_lock();
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+  // Keep hardware I2S1 permanently locked at 44.1 kHz stereo so an I2S-slave
+  // Bluetooth A2DP transmitter never loses clock lock or shifts pitch.
+  if (sample_rate != s_spk_rate || channels != s_spk_channels) {
+    s_spk_rate = sample_rate;
+    s_spk_channels = channels;
+    s_rs_phase = 0;
+    s_rs_has_prev = false;
+    ESP_LOGI(TAG, "speaker input format -> %lu Hz, %u ch (resampled -> %u Hz stereo)",
+             (unsigned long)sample_rate, (unsigned)channels,
+             (unsigned)AUDIO_SPK_HW_RATE);
+  }
+  spk_unlock();
+  return ESP_OK;
+#else
   if (sample_rate == s_spk_rate && channels == s_spk_channels) {
     spk_unlock();
     return ESP_OK;
@@ -535,7 +607,33 @@ esp_err_t audio_hal_spk_set_format(uint32_t sample_rate, uint8_t channels) {
   }
   spk_unlock();
   return err;
+#endif
 }
+
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+static inline int16_t scale_sample_vol(int32_t sample, int32_t vol) {
+  if (vol <= 0) return 0;
+  if (vol < 100) sample = (sample * vol) / 100;
+  if (sample > 32767) return 32767;
+  if (sample < -32768) return -32768;
+  return (int16_t)sample;
+}
+
+static esp_err_t spk_write_raw_locked(const int16_t *stereo_pcm,
+                                      size_t int16_count,
+                                      uint32_t timeout_ms) {
+  size_t written = 0;
+  esp_err_t err = i2s_channel_write(
+      s_tx_chan, stereo_pcm, int16_count * sizeof(int16_t), &written, timeout_ms);
+  if (err != ESP_OK) {
+    s_diag.spk_err_cnt++;
+    s_diag.spk_last_err = err;
+    return err;
+  }
+  s_diag.spk_ok_cnt++;
+  return ESP_OK;
+}
+#endif
 
 esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
                               uint32_t timeout_ms) {
@@ -547,9 +645,123 @@ esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
     spk_unlock();
     return ESP_ERR_INVALID_STATE;
   }
+  const int32_t vol = s_vol_pct;
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+  const uint8_t ch = (s_spk_channels == 2) ? 2 : 1;
+  const size_t in_frames = sample_count / ch;
+  if (in_frames == 0) {
+    spk_unlock();
+    return ESP_OK;
+  }
+
+  int16_t out_stereo[512];  // 256 stereo frames = 1024 bytes
+  esp_err_t err = ESP_OK;
+
+  if (s_spk_rate == AUDIO_SPK_HW_RATE && ch == 2) {
+    // Fast path: 44.1 kHz stereo pass-through with volume scaling.
+    size_t pos = 0;
+    while (pos < in_frames * 2) {
+      size_t chunk = in_frames * 2 - pos;
+      if (chunk > 512) chunk = 512;
+      const int16_t *src = out_stereo;
+      if (vol <= 0) {
+        memset(out_stereo, 0, chunk * sizeof(int16_t));
+      } else if (vol >= 100) {
+        src = pcm + pos;
+      } else {
+        for (size_t i = 0; i < chunk; i++) {
+          out_stereo[i] = scale_sample_vol(pcm[pos + i], vol);
+        }
+      }
+      err = spk_write_raw_locked(src, chunk, timeout_ms);
+      if (err != ESP_OK) break;
+      pos += chunk;
+    }
+    s_rs_prev_l = pcm[(in_frames - 1) * 2];
+    s_rs_prev_r = pcm[(in_frames - 1) * 2 + 1];
+    s_rs_has_prev = true;
+    s_rs_phase = 0;
+  } else if (s_spk_rate == AUDIO_SPK_HW_RATE && ch == 1) {
+    // 44.1 kHz mono -> stereo duplication.
+    size_t pos = 0;
+    while (pos < in_frames) {
+      size_t chunk = in_frames - pos;
+      if (chunk > 256) chunk = 256;
+      for (size_t i = 0; i < chunk; i++) {
+        int16_t s = scale_sample_vol(pcm[pos + i], vol);
+        out_stereo[i * 2] = s;
+        out_stereo[i * 2 + 1] = s;
+      }
+      err = spk_write_raw_locked(out_stereo, chunk * 2, timeout_ms);
+      if (err != ESP_OK) break;
+      pos += chunk;
+    }
+    s_rs_prev_l = pcm[in_frames - 1];
+    s_rs_prev_r = s_rs_prev_l;
+    s_rs_has_prev = true;
+    s_rs_phase = 0;
+  } else {
+    // General 16.16 fixed-point linear resampler -> 44.1 kHz stereo.
+    // Virtual frame array V[0..in_frames]: V[0] = prev, V[1 + k] = pcm[k].
+    const uint32_t step =
+        (uint32_t)(((uint64_t)s_spk_rate << 16) / (uint64_t)AUDIO_SPK_HW_RATE);
+    if (!s_rs_has_prev) {
+      s_rs_prev_l = pcm[0];
+      s_rs_prev_r = (ch == 2) ? pcm[1] : pcm[0];
+      s_rs_has_prev = true;
+      s_rs_phase = (1U << 16);  // start right on pcm[0]
+    }
+    uint32_t pos_fp = s_rs_phase;
+    size_t out_n = 0;
+    while ((size_t)(pos_fp >> 16) < in_frames) {
+      size_t idx = (size_t)(pos_fp >> 16);
+      int32_t frac = (int32_t)(pos_fp & 0xFFFFU);
+      int32_t l0, r0, l1, r1;
+      if (idx == 0) {
+        l0 = s_rs_prev_l;
+        r0 = s_rs_prev_r;
+      } else if (ch == 2) {
+        l0 = pcm[(idx - 1) * 2];
+        r0 = pcm[(idx - 1) * 2 + 1];
+      } else {
+        l0 = r0 = pcm[idx - 1];
+      }
+      if (ch == 2) {
+        l1 = pcm[idx * 2];
+        r1 = pcm[idx * 2 + 1];
+      } else {
+        l1 = r1 = pcm[idx];
+      }
+      int32_t out_l = l0 + (((l1 - l0) * frac) >> 16);
+      int32_t out_r = (ch == 2) ? (r0 + (((r1 - r0) * frac) >> 16)) : out_l;
+      out_stereo[out_n * 2] = scale_sample_vol(out_l, vol);
+      out_stereo[out_n * 2 + 1] = scale_sample_vol(out_r, vol);
+      out_n++;
+      if (out_n == 256) {
+        err = spk_write_raw_locked(out_stereo, out_n * 2, timeout_ms);
+        out_n = 0;
+        if (err != ESP_OK) break;
+      }
+      pos_fp += step;
+    }
+    if (err == ESP_OK && out_n > 0) {
+      err = spk_write_raw_locked(out_stereo, out_n * 2, timeout_ms);
+    }
+    if (err == ESP_OK) {
+      s_rs_phase = pos_fp - ((uint32_t)in_frames << 16);
+      if (ch == 2) {
+        s_rs_prev_l = pcm[(in_frames - 1) * 2];
+        s_rs_prev_r = pcm[(in_frames - 1) * 2 + 1];
+      } else {
+        s_rs_prev_l = s_rs_prev_r = pcm[in_frames - 1];
+      }
+    }
+  }
+  spk_unlock();
+  return err;
+#else
   int16_t scaled[512];
   size_t pos = 0;
-  const int32_t vol = s_vol_pct;
   while (pos < sample_count) {
     size_t chunk = sample_count - pos;
     if (chunk > 512) chunk = 512;
@@ -580,6 +792,7 @@ esp_err_t audio_hal_spk_write(const int16_t *pcm, size_t sample_count,
   }
   spk_unlock();
   return ESP_OK;
+#endif
 }
 
 void audio_hal_spk_flush_silence(void) {
@@ -589,7 +802,13 @@ void audio_hal_spk_flush_silence(void) {
     spk_unlock();
     return;
   }
+#if CONFIG_VOICE_SPK_FIXED_44100_STEREO
+  s_rs_has_prev = false;
+  s_rs_phase = 0;
+  int16_t zeros[512];  // 256 stereo frames (~5.8 ms per write)
+#else
   int16_t zeros[256];
+#endif
   memset(zeros, 0, sizeof(zeros));
   for (int i = 0; i < 4; i++) {
     size_t written = 0;

@@ -1,0 +1,58 @@
+menu "Voice-Box Bluetooth A2DP Transmitter (MINI D1 ESP32)"
+
+    config BTTX_PEER_NAME
+        string "Target Bluetooth speaker name (case-insensitive substring match)"
+        default "HK Onyx Studio 7"
+        help
+            Bluetooth device name (or unique substring) of the target speaker.
+            Used for automatic discovery on first boot or if cached MAC fails.
+
+    config BTTX_PEER_MAC
+        string "Fixed target speaker MAC address (optional, e.g. AA:BB:CC:DD:EE:FF)"
+        default ""
+        help
+            If non-empty, skips scanning and connects directly to this MAC address.
+            Leave empty to discover by BTTX_PEER_NAME and cache the MAC in NVS.
+
+    config BTTX_LOCAL_NAME
+        string "Local Bluetooth device name"
+        default "XiaoLu-BT-TX"
+
+    config BTTX_I2S_BCLK_GPIO
+        int "I2S Slave BCLK GPIO (wired to ESP32-S3 GPIO15)"
+        range 0 39
+        default 26
+
+    config BTTX_I2S_WS_GPIO
+        int "I2S Slave WS/LRCK GPIO (wired to ESP32-S3 GPIO16)"
+        range 0 39
+        default 25
+
+    config BTTX_I2S_DIN_GPIO
+        int "I2S Slave DIN GPIO (wired to ESP32-S3 GPIO7)"
+        range 0 39
+        default 27
+
+    config BTTX_ENABLE_GPIO
+        int "BT_EN control input GPIO (wired to ESP32-S3 GPIO4, -1 = always ON)"
+        range -1 39
+        default 32
+        help
+            Internal pull-up enabled so leaving the pin unconnected defaults to
+            Bluetooth enabled. When driven LOW by ESP32-S3 (wired AUX mode),
+            this board cleanly disconnects Bluetooth and stops scanning.
+
+    config BTTX_LED_GPIO
+        int "Status LED GPIO (MINI D1 onboard blue LED = GPIO2, -1 = off)"
+        range -1 33
+        default 2
+
+    config BTTX_KEEPALIVE_DITHER
+        bool "Inject imperceptible +-1 LSB keepalive dither during silence"
+        default y
+        help
+            When I2S audio is silent or idle, adds +-1 LSB (~-90 dBFS, inaudible)
+            dither to the continuous A2DP PCM stream to prevent speaker DSP/amp
+            auto-mute sleep and first-syllable clipping.
+
+endmenu

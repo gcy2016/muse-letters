@@ -196,6 +196,24 @@ menu "Voice terminal (headless)"
             default 100 if VOICE_SPK_OUT_DAC
             default 75
 
+        config VOICE_SPK_FIXED_44100_STEREO
+            bool "Lock I2S1 TX to fixed 44.1 kHz 16-bit stereo (for MINI D1 BT TX + PCM5102A)"
+            default y
+            help
+                Keep I2S_NUM_1 TX clocks permanently running at 44100 Hz 16-bit
+                stereo and resample 16/24/48 kHz voice/music/tones in software.
+                Required when an I2S-slave Bluetooth A2DP transmitter (MINI D1
+                ESP32) shares I2S_NUM_1 in parallel with the PCM5102A DAC.
+
+        config VOICE_BT_TX_EN_GPIO
+            int "External BT transmitter enable GPIO (-1 = unused)"
+            range -1 48
+            default 4
+            help
+                Wired to MINI D1 ESP32 GPIO32 (BT_EN). Driven HIGH for Bluetooth
+                wireless audio mode and LOW to disconnect Bluetooth cleanly when
+                switching to wired PCM5102A AUX mode.
+
     endmenu
 
     menu "Display & Touch (MSP3526 ST7796U + FT6336U)"

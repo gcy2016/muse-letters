@@ -410,6 +410,13 @@ static void sw_mic_cb(lv_event_t *e) {
   voice_app_set_mic_muted(muted);
 }
 
+static void sw_bt_tx_cb(lv_event_t *e) {
+  bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+  box_prefs_set_bt_tx_en(on);
+  audio_hal_set_bt_tx_en(on);
+  ui_manager_show_toast(on ? "已开启蓝牙出声" : "已关闭蓝牙，请接有线AUX", 2200);
+}
+
 static void sw_24h_cb(lv_event_t *e) {
   bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
   box_prefs_set_24h(on);
@@ -611,6 +618,7 @@ static void rebuild_settings_content(void) {
   make_switch_row(c_aud, th, "提示音（唤醒/结束/错误）", prefs.prompt_tone_en, sw_prompt_cb);
   make_switch_row(c_aud, th, "新留言提示音", prefs.msg_tone_en, sw_msg_cb);
   make_switch_row(c_aud, th, "麦克风开启", !prefs.mic_muted, sw_mic_cb);
+  make_switch_row(c_aud, th, "蓝牙出声（关=有线）", prefs.bt_tx_en, sw_bt_tx_cb);
 
   // --- 3. 显示 ---
   lv_obj_t *c_disp = make_card(s_scroll, th, "显示");
