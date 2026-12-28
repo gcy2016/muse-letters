@@ -808,6 +808,93 @@ def try_start_timer(user_text):
     _timer_log(f"{tid}: set {secs}s content={content!r}")
     return ack
 
+
+# ---------------- song request: voice + preset playlist via cloud function ----------------
+# Box song requests go through the Tencent cloud function music-fetcher
+# (Migu channel): gateway POSTs /fetch {query, artist, name}, gets a short
+# play_url, then pushes it to the box LAN /play endpoint (same path timers
+# use). This is separate from the phone NetEase route, which stays as-is
+# for requests the user routes to the phone.
+# Config: VG_MUSIC_FETCHER_URL env or music_fetcher_url in relay.json;
+# empty = song requests disabled (fall through to normal chat).
+MUSIC_FETCHER_URL = os.environ.get("VG_MUSIC_FETCHER_URL", "")
+if not MUSIC_FETCHER_URL:
+    try:
+        MUSIC_FETCHER_URL = str(json.load(open("D:/miu/voice-gateway/relay.json")).get("music_fetcher_url", ""))
+    except Exception:
+        MUSIC_FETCHER_URL = ""
+
+PRESET_PLAYLIST = [
+    {"title": "断桥残雪", "artist": "许嵩"},
+    {"title": "素颜", "artist": "许嵩"},
+    {"title": "庐州月", "artist": "许嵩"},
+    {"title": "稻香", "artist": "周杰伦"},
+    {"title": "七里香", "artist": "周杰伦"},
+    {"title": "晴天", "artist": "周杰伦"},
+]
+
+_SONG_REQ_RE = re.compile(
+    r"^(?:请|麻烦|帮我|给我|我想听|想听|来一首|来首|放一首|放首|播放|放|听一首|听首|点一首|点首|点歌)"
+    r"\s*(?:《(?P<book>[^》]{1,30})》|(?P<plain>[^，。！？,.!?]{1,30}?))"
+    r"(?:这首歌|的歌|歌)?\s*[。！？.!?]*$")
+
+def _song_parse(user_text):
+    """Return (title, artist) if user_text is a song request, else None."""
+    text = (user_text or "").strip()
+    m = _SONG_REQ_RE.match(text)
+    if not m:
+        return None
+    name = (m.group("book") or m.group("plain") or "").strip()
+    if not name or name in ("歌", "音乐", "一首歌"):
+        return None
+    artist = ""
+    for sep in ("的", "唱的"):
+        if sep in name:
+            head, _, tail = name.partition(sep)
+            if head and tail:
+                artist, name = head.strip(), tail.strip()
+            break
+    for item in PRESET_PLAYLIST:
+        if item["title"] == name:
+            artist = artist or item["artist"]
+            break
+    return name, artist
+
+def _fetch_song_url(title, artist):
+    """Ask the cloud function to fetch the song; return (play_url, title, duration)."""
+    body = json.dumps({"query": title, "artist": artist,
+                       "name": title}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(MUSIC_FETCHER_URL.rstrip("/") + "/fetch",
+                                 data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        out = json.loads(r.read().decode("utf-8"))
+    if not out.get("ok"):
+        raise RuntimeError(out.get("error") or "fetch failed")
+    return out.get("play_url") or out.get("url"), out.get("title") or title, out.get("duration") or 0
+
+def _song_worker(title, artist):
+    try:
+        url, real_title, _dur = _fetch_song_url(title, artist)
+        if url and _box_play(url):
+            _timer_log(f"song playing: {real_title} by {artist}")
+        else:
+            _timer_log(f"song push failed: {title}")
+    except Exception as e:
+        _timer_log(f"song fetch failed {title!r}: {e!r}")
+
+def try_song_request(user_text):
+    """Start a song request if user_text asks for one; return ack text."""
+    if not MUSIC_FETCHER_URL:
+        return None
+    parsed = _song_parse(user_text)
+    if not parsed:
+        return None
+    title, artist = parsed
+    th = threading.Thread(target=_song_worker, args=(title, artist), daemon=True)
+    th.start()
+    return f"好的，给你放{artist + '的' if artist else ''}《{title}》，稍等一下。"
+
 def local_clock_reply(user_text):
     """Only direct clock questions. Preserve reminders, time zones and other requests."""
     query = re.sub(r"[\s，。？！、,.!?]", "", user_text or "")
@@ -830,6 +917,9 @@ def ask_smart(history, user_text):
     _timer_ack = try_start_timer(user_text)
     if _timer_ack is not None:
         return _timer_ack, "timer"
+    _song_ack = try_song_request(user_text)
+    if _song_ack is not None:
+        return _song_ack, "song"
     msgs = [{"role": "system", "content": SYSTEM_SMART}]
     for h in history[-10:]:
         if h.get("role") in ("user", "assistant") and h.get("content"):
@@ -1065,6 +1155,10 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
     if _timer_ack is not None:
         emit_sentence(_timer_ack, "timer")
         return _timer_ack, "timer"
+    _song_ack = try_song_request(user_text)
+    if _song_ack is not None:
+        emit_sentence(_song_ack, "song")
+        return _song_ack, "song"
     lane = "chat"
     high_risk_user = any(k in (user_text or "") for k in _HIGH_RISK_USER_HINTS)
     # P0-3: low-risk chat clears the first staged sentence after 5 speech chars
@@ -1889,6 +1983,8 @@ class H(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/health":
             self.send_json(200, {"ok": True, "online_stt": ONLINE_REC is not None})
+        elif parsed.path == "/playlist":
+            self.send_json(200, {"ok": True, "songs": PRESET_PLAYLIST})
         elif parsed.path.startswith("/timer-audio/"):
             name = os.path.basename(parsed.path)
             try:
@@ -2309,10 +2405,25 @@ class H(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
-        if route not in ("/turn", "/stt", "/ask"):
+        if route not in ("/turn", "/stt", "/ask", "/song"):
             self.send_json(404, {"error": "not found"}); return
         if self.headers.get("X-Voice-Token") != TOKEN:
             self.send_json(401, {"error": "bad token"}); return
+        if route == "/song":
+            # Screen preset tap: {"title": "...", "artist": "..."}
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                req = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
+            except Exception:
+                req = {}
+            title = str(req.get("title", "")).strip()
+            artist = str(req.get("artist", "")).strip()
+            if not title or not MUSIC_FETCHER_URL:
+                self.send_json(400, {"ok": False, "error": "no title or fetcher unconfigured"})
+                return
+            threading.Thread(target=_song_worker, args=(title, artist), daemon=True).start()
+            self.send_json(200, {"ok": True, "title": title, "artist": artist})
+            return
         if (self.headers.get("Expect") or "").lower() == "100-continue":
             self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
             self.wfile.flush()

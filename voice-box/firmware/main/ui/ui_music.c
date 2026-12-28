@@ -5,7 +5,12 @@
 
 #include "audio_hal.h"
 #include "box_prefs.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "music_player.h"
+#include "voice_config.h"
 #include "ui_fonts.h"
 #include "ui_lulu.h"
 #include "ui_manager.h"
@@ -108,6 +113,80 @@ static void home_cb(lv_event_t *e) {
   ui_manager_goto(UI_PAGE_HOME);
 }
 
+
+// ---- Preset playlist (screen tap-to-play, no keyboard search) ----
+// Tap a song: POST {title, artist} to gateway /song; the gateway fetches
+// via the cloud function and pushes the stream back through /play.
+typedef struct {
+  const char *title;
+  const char *artist;
+} preset_song_t;
+
+static const preset_song_t kPresetSongs[] = {
+    {"断桥残雪", "许嵩"}, {"素颜", "许嵩"},   {"庐州月", "许嵩"},
+    {"稻香", "周杰伦"},   {"七里香", "周杰伦"}, {"晴天", "周杰伦"},
+};
+#define PRESET_COUNT (sizeof(kPresetSongs) / sizeof(kPresetSongs[0]))
+
+static void preset_song_task(void *arg) {
+  const preset_song_t *song = (const preset_song_t *)arg;
+  char url[320];
+  snprintf(url, sizeof(url), "%s/song", voice_config_get_url());
+  char body[160];
+  snprintf(body, sizeof(body), "{\"title\":\"%s\",\"artist\":\"%s\"}",
+           song->title, song->artist);
+  esp_http_client_config_t cfg = {
+      .url = url,
+      .method = HTTP_METHOD_POST,
+      .timeout_ms = 10000,
+  };
+  esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  if (client) {
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "X-Voice-Token", voice_config_get_token());
+    esp_http_client_set_post_field(client, body, strlen(body));
+    esp_err_t err = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    ESP_LOGI("ui_music", "preset %s -> err=%s status=%d", song->title,
+             esp_err_to_name(err), status);
+    esp_http_client_cleanup(client);
+  }
+  vTaskDelete(NULL);
+}
+
+static void preset_cb(lv_event_t *e) {
+  ui_manager_note_touch();
+  const preset_song_t *song = (const preset_song_t *)lv_event_get_user_data(e);
+  if (!song) return;
+  char toast[96];
+  snprintf(toast, sizeof(toast), "正在点播《%s》", song->title);
+  ui_manager_show_toast(toast, 2000);
+  xTaskCreate(preset_song_task, "preset_song", 6144, (void *)song, 5, NULL);
+}
+
+static void build_preset_list(lv_obj_t *parent, const ui_theme_colors_t *th) {
+  lv_obj_t *list = lv_obj_create(parent);
+  lv_obj_set_size(list, 170, 150);
+  lv_obj_set_pos(list, 10, 160);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 4, 0);
+  for (size_t i = 0; i < PRESET_COUNT; i++) {
+    lv_obj_t *btn = lv_btn_create(list);
+    ui_style_pill_btn(btn, th->card_alt, th->text, 8);
+    lv_obj_set_size(btn, 170, 21);
+    lv_obj_add_event_cb(btn, preset_cb, LV_EVENT_CLICKED,
+                        (void *)&kPresetSongs[i]);
+    char label[96];
+    snprintf(label, sizeof(label), "%s · %s", kPresetSongs[i].title,
+             kPresetSongs[i].artist);
+    lv_obj_t *lbl = ui_create_cn_label(btn, label, th->text, false);
+    lv_obj_center(lbl);
+  }
+}
+
 lv_obj_t *ui_music_create(void) {
   if (s_scr) return s_scr;
   const ui_theme_colors_t *th = ui_theme_get(false);
@@ -122,6 +201,8 @@ lv_obj_t *ui_music_create(void) {
     ui_lulu_set_base_mood(s_lulu, LULU_MOOD_MUSIC);
     ui_lulu_set_mood(s_lulu, LULU_MOOD_MUSIC, 0);
   }
+
+  build_preset_list(s_scr, th);
 
   // Right side card (200,26) 268x268
   s_card = lv_obj_create(s_scr);
