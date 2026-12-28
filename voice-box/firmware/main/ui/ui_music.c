@@ -5,6 +5,7 @@
 
 #include "audio_hal.h"
 #include "box_prefs.h"
+#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -128,10 +129,23 @@ static const preset_song_t kPresetSongs[] = {
 };
 #define PRESET_COUNT (sizeof(kPresetSongs) / sizeof(kPresetSongs[0]))
 
+static lv_obj_t *s_preset_btns[PRESET_COUNT];
+static lv_obj_t *s_preset_lbls[PRESET_COUNT];
+static volatile bool s_preset_busy = false;
+
 static void preset_song_task(void *arg) {
   const preset_song_t *song = (const preset_song_t *)arg;
+  const char *base = voice_config_get_url();
+  if (!base || base[0] == '\0') {
+    ui_manager_show_toast("语音网关未配置", 2200);
+    s_preset_busy = false;
+    vTaskDelete(NULL);
+    return;
+  }
+  size_t blen = strlen(base);
+  while (blen > 0 && base[blen - 1] == '/') blen--;
   char url[320];
-  snprintf(url, sizeof(url), "%s/song", voice_config_get_url());
+  snprintf(url, sizeof(url), "%.*s/song", (int)blen, base);
   char body[160];
   snprintf(body, sizeof(body), "{\"title\":\"%s\",\"artist\":\"%s\"}",
            song->title, song->artist);
@@ -139,51 +153,77 @@ static void preset_song_task(void *arg) {
       .url = url,
       .method = HTTP_METHOD_POST,
       .timeout_ms = 10000,
+      .crt_bundle_attach = esp_crt_bundle_attach,
   };
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  int status = 0;
+  esp_err_t err = ESP_FAIL;
   if (client) {
     esp_http_client_set_header(client, "Content-Type", "application/json");
     esp_http_client_set_header(client, "X-Voice-Token", voice_config_get_token());
     esp_http_client_set_post_field(client, body, strlen(body));
-    esp_err_t err = esp_http_client_perform(client);
-    int status = esp_http_client_get_status_code(client);
+    err = esp_http_client_perform(client);
+    status = esp_http_client_get_status_code(client);
     ESP_LOGI("ui_music", "preset %s -> err=%s status=%d", song->title,
              esp_err_to_name(err), status);
     esp_http_client_cleanup(client);
   }
+  if (err != ESP_OK) {
+    ui_manager_show_toast("点播失败，请检查网关", 2400);
+  } else if (status == 400) {
+    ui_manager_show_toast("点歌源未配置", 2400);
+  } else if (status < 200 || status >= 300) {
+    ui_manager_show_toast("点播失败，请重试", 2400);
+  }
+  s_preset_busy = false;
   vTaskDelete(NULL);
 }
 
 static void preset_cb(lv_event_t *e) {
+  if (ui_manager_swipe_consumed()) return;
   ui_manager_note_touch();
   const preset_song_t *song = (const preset_song_t *)lv_event_get_user_data(e);
   if (!song) return;
+  if (s_preset_busy) {
+    ui_manager_show_toast("正在点播中，请稍等", 1500);
+    return;
+  }
+  s_preset_busy = true;
   char toast[96];
   snprintf(toast, sizeof(toast), "正在点播《%s》", song->title);
-  ui_manager_show_toast(toast, 2000);
-  xTaskCreate(preset_song_task, "preset_song", 6144, (void *)song, 5, NULL);
+  ui_manager_show_toast(toast, 2200);
+  if (xTaskCreate(preset_song_task, "preset_song", 6144, (void *)song, 5, NULL) != pdPASS) {
+    s_preset_busy = false;
+    ui_manager_show_toast("点播启动失败", 2000);
+  }
 }
 
 static void build_preset_list(lv_obj_t *parent, const ui_theme_colors_t *th) {
   lv_obj_t *list = lv_obj_create(parent);
-  lv_obj_set_size(list, 170, 150);
-  lv_obj_set_pos(list, 10, 160);
-  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(list, 0, 0);
-  lv_obj_set_style_pad_all(list, 0, 0);
+  ui_style_reset_box(list);
+  lv_obj_set_size(list, 180, 138);
+  lv_obj_set_pos(list, 10, 174);
+  lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
   lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(list, 4, 0);
+  lv_obj_set_style_pad_row(list, 6, 0);
   for (size_t i = 0; i < PRESET_COUNT; i++) {
     lv_obj_t *btn = lv_btn_create(list);
-    ui_style_pill_btn(btn, th->card_alt, th->text, 8);
-    lv_obj_set_size(btn, 170, 21);
+    ui_style_pill_btn(btn, th->card_alt, th->text, 10);
+    lv_obj_set_size(btn, 174, 32);
     lv_obj_add_event_cb(btn, preset_cb, LV_EVENT_CLICKED,
                         (void *)&kPresetSongs[i]);
     char label[96];
     snprintf(label, sizeof(label), "%s · %s", kPresetSongs[i].title,
              kPresetSongs[i].artist);
     lv_obj_t *lbl = ui_create_cn_label(btn, label, th->text, false);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(lbl, 160);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl);
+    s_preset_btns[i] = btn;
+    s_preset_lbls[i] = lbl;
   }
 }
 
@@ -194,10 +234,10 @@ lv_obj_t *ui_music_create(void) {
   s_scr = lv_obj_create(NULL);
   ui_style_screen(s_scr, th);
 
-  // Left side Lulu in music mood
+  // Left side Lulu in music mood (top-left, clear above preset list)
   s_lulu = ui_lulu_create(s_scr);
   if (s_lulu) {
-    lv_obj_set_pos(ui_lulu_obj(s_lulu), 10, 70);
+    lv_obj_set_pos(ui_lulu_obj(s_lulu), 10, 4);
     ui_lulu_set_base_mood(s_lulu, LULU_MOOD_MUSIC);
     ui_lulu_set_mood(s_lulu, LULU_MOOD_MUSIC, 0);
   }
@@ -339,6 +379,11 @@ void ui_music_apply_theme(bool night) {
 
   ui_style_pill_btn(s_btn_home, th->card_alt, th->text, 12);
   lv_obj_set_style_text_color(s_btn_home_lbl, th->text, 0);
+
+  for (size_t i = 0; i < PRESET_COUNT; i++) {
+    if (s_preset_btns[i]) ui_style_pill_btn(s_preset_btns[i], th->card_alt, th->text, 10);
+    if (s_preset_lbls[i]) lv_obj_set_style_text_color(s_preset_lbls[i], th->text, 0);
+  }
 
   if (s_lulu) ui_lulu_set_night(s_lulu, night);
 }

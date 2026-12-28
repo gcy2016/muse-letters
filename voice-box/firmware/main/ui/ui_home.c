@@ -286,10 +286,24 @@ static void bounce_heart(void) {
   lv_anim_start(&a);
 }
 
+static void home_miss_done_cb(miss_you_result_t r, void *ud) {
+  (void)ud;
+  if (r == MISS_YOU_OK) {
+    ui_manager_show_toast("已经告诉噜噜小兵啦～", 2400);
+  } else {
+    ui_manager_show_toast_cb("未发出，点此重试", 4500, send_miss_you_action, NULL);
+  }
+}
+
 static void send_miss_you_action(void *ud) {
   (void)ud;
-  miss_you_result_t r = box_send_miss_you();
+  miss_you_result_t r = box_send_miss_you_async(home_miss_done_cb, NULL);
   switch (r) {
+    case MISS_YOU_SENDING:
+      bounce_heart();
+      ui_lulu_set_mood(s_lulu, LULU_MOOD_SMILE, 2500);
+      ui_manager_show_toast("正在告诉噜噜小兵…", 3500);
+      break;
     case MISS_YOU_OK:
       bounce_heart();
       ui_lulu_set_mood(s_lulu, LULU_MOOD_SMILE, 2500);
@@ -304,7 +318,7 @@ static void send_miss_you_action(void *ud) {
       break;
     case MISS_YOU_OFFLINE:
     case MISS_YOU_FAILED:
-      ui_manager_show_toast_cb("未发出，点此重试", 4000, send_miss_you_action, NULL);
+      ui_manager_show_toast_cb("未发出，点此重试", 4500, send_miss_you_action, NULL);
       break;
   }
 }
@@ -822,7 +836,14 @@ void ui_home_refresh(void) {
   box_daily_t d;
   box_sync_get_daily(&d);
   if (d.special_tag[0]) {
-    lv_label_set_text(s_tag_lbl, d.special_title[0] ? d.special_title : "纪念日");
+    const char *sym = "★";
+    if (strcmp(d.special_tag, "anniversary") == 0 || strcmp(d.special_tag, "valentine") == 0) {
+      sym = "♥";
+    }
+    char tag_buf[64];
+    snprintf(tag_buf, sizeof(tag_buf), "%s %s", sym,
+             d.special_title[0] ? d.special_title : "纪念日");
+    lv_label_set_text(s_tag_lbl, tag_buf);
     lv_obj_clear_flag(s_tag_pill, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_add_flag(s_tag_pill, LV_OBJ_FLAG_HIDDEN);

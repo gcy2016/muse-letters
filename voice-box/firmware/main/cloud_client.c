@@ -96,8 +96,13 @@ static char s_token[129];
 static char s_box_id[24];
 static portMUX_TYPE s_ota_mux = portMUX_INITIALIZER_UNLOCKED;
 static cloud_ota_offer_cb_t s_ota_offer_cb;
+static cloud_update_status_cb_t s_update_status_cb;
 static ota_job_t s_pending_ota;
 static bool s_has_pending_ota;
+static SemaphoreHandle_t s_miss_mutex;
+static SemaphoreHandle_t s_miss_sem;
+static char s_miss_pending_id[40];
+static volatile bool s_miss_ack_ok;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -189,6 +194,22 @@ bool cloud_request_update(void) {
   return send_text(k_check, sizeof(k_check) - 1);
 }
 
+bool cloud_send_msg_ack(const char *msg_id) {
+  if (msg_id == NULL || msg_id[0] == '\0' || !s_connected) {
+    return false;
+  }
+  cJSON *root = cJSON_CreateObject();
+  if (root == NULL) return false;
+  cJSON_AddStringToObject(root, "type", "msg_ack");
+  cJSON_AddStringToObject(root, "id", msg_id);
+  char *msg = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (msg == NULL) return false;
+  bool ok = enqueue_text(msg, strlen(msg));
+  free(msg);
+  return ok;
+}
+
 bool cloud_send_msg_read(const char *msg_id) {
   if (msg_id == NULL || msg_id[0] == '\0' || !s_connected) {
     return false;
@@ -219,9 +240,67 @@ bool cloud_send_miss_you(void) {
   return ok;
 }
 
+bool cloud_send_miss_you_wait(uint32_t timeout_ms, bool *out_server_ok) {
+  if (out_server_ok != NULL) *out_server_ok = false;
+  if (!s_connected || s_miss_mutex == NULL || s_miss_sem == NULL) {
+    return false;
+  }
+  if (xSemaphoreTake(s_miss_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    return false;
+  }
+  char req_id[40];
+  snprintf(req_id, sizeof(req_id), "my-%lld", (long long)now_ms());
+  (void)xSemaphoreTake(s_miss_sem, 0);  // drain any stale signal
+  portENTER_CRITICAL(&s_ota_mux);
+  strlcpy(s_miss_pending_id, req_id, sizeof(s_miss_pending_id));
+  s_miss_ack_ok = false;
+  portEXIT_CRITICAL(&s_ota_mux);
+
+  cJSON *root = cJSON_CreateObject();
+  if (root == NULL) {
+    xSemaphoreGive(s_miss_mutex);
+    return false;
+  }
+  cJSON_AddStringToObject(root, "type", "miss_you");
+  cJSON_AddStringToObject(root, "id", req_id);
+  cJSON_AddStringToObject(root, "box", s_box_id);
+  char *msg = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (msg == NULL) {
+    xSemaphoreGive(s_miss_mutex);
+    return false;
+  }
+  bool sent = send_text(msg, strlen(msg));
+  free(msg);
+  if (!sent) {
+    portENTER_CRITICAL(&s_ota_mux);
+    s_miss_pending_id[0] = '\0';
+    portEXIT_CRITICAL(&s_ota_mux);
+    xSemaphoreGive(s_miss_mutex);
+    return false;
+  }
+
+  bool got = (xSemaphoreTake(s_miss_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE);
+  bool server_ok = false;
+  portENTER_CRITICAL(&s_ota_mux);
+  server_ok = s_miss_ack_ok;
+  s_miss_pending_id[0] = '\0';
+  portEXIT_CRITICAL(&s_ota_mux);
+  xSemaphoreGive(s_miss_mutex);
+
+  if (out_server_ok != NULL) *out_server_ok = (got && server_ok);
+  return got;
+}
+
 void cloud_set_ota_offer_cb(cloud_ota_offer_cb_t cb) {
   portENTER_CRITICAL(&s_ota_mux);
   s_ota_offer_cb = cb;
+  portEXIT_CRITICAL(&s_ota_mux);
+}
+
+void cloud_set_update_status_cb(cloud_update_status_cb_t cb) {
+  portENTER_CRITICAL(&s_ota_mux);
+  s_update_status_cb = cb;
   portEXIT_CRITICAL(&s_ota_mux);
 }
 
@@ -823,10 +902,62 @@ static void handle_text(const char *data, size_t len) {
           if (cJSON_IsNumber(jts)) m->ts_epoch = (int64_t)jts->valuedouble;
 
           bool is_dup = false;
-          (void)box_inbox_add(m, &is_dup);
+          bool added = box_inbox_add(m, &is_dup);
+          if ((added || is_dup) && m->id[0] != '\0') {
+            (void)cloud_send_msg_ack(m->id);
+          }
           free(m);
           cJSON_Delete(root);
           return;
+        }
+        cJSON_Delete(root);
+      }
+      return;
+    }
+    if (strstr(body, "\"type\":\"miss_you_ack\"") != NULL ||
+        strstr(body, "\"type\": \"miss_you_ack\"") != NULL) {
+      cJSON *root = cJSON_Parse(body);
+      if (root != NULL) {
+        const cJSON *jid = cJSON_GetObjectItemCaseSensitive(root, "id");
+        const cJSON *jok = cJSON_GetObjectItemCaseSensitive(root, "ok");
+        bool ok = cJSON_IsTrue(jok);
+        bool match = false;
+        portENTER_CRITICAL(&s_ota_mux);
+        if (s_miss_pending_id[0] != '\0' &&
+            (!cJSON_IsString(jid) || jid->valuestring == NULL ||
+             jid->valuestring[0] == '\0' ||
+             strcmp(s_miss_pending_id, jid->valuestring) == 0)) {
+          s_miss_ack_ok = ok;
+          match = true;
+        }
+        portEXIT_CRITICAL(&s_ota_mux);
+        if (match && s_miss_sem != NULL) {
+          xSemaphoreGive(s_miss_sem);
+        }
+        ESP_LOGI(TAG, "miss_you_ack ok=%d match=%d", ok ? 1 : 0, match ? 1 : 0);
+        cJSON_Delete(root);
+      }
+      return;
+    }
+    if (strstr(body, "\"type\":\"daily_refresh\"") != NULL ||
+        strstr(body, "\"type\": \"daily_refresh\"") != NULL) {
+      ESP_LOGI(TAG, "received daily_refresh from relay");
+      box_sync_request_refresh();
+      return;
+    }
+    if (strstr(body, "\"type\":\"update_status\"") != NULL ||
+        strstr(body, "\"type\": \"update_status\"") != NULL) {
+      cJSON *root = cJSON_Parse(body);
+      if (root != NULL) {
+        const cJSON *jup = cJSON_GetObjectItemCaseSensitive(root, "up_to_date");
+        const cJSON *jver = cJSON_GetObjectItemCaseSensitive(root, "version");
+        cloud_update_status_cb_t cb = NULL;
+        portENTER_CRITICAL(&s_ota_mux);
+        cb = s_update_status_cb;
+        portEXIT_CRITICAL(&s_ota_mux);
+        if (cb != NULL) {
+          cb(cJSON_IsTrue(jup),
+             (cJSON_IsString(jver) && jver->valuestring) ? jver->valuestring : "");
         }
         cJSON_Delete(root);
       }
@@ -861,6 +992,7 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t id,
       s_connected = true;
       s_last_rx_ms = now_ms();
       ESP_LOGI(TAG, "connected to relay server");
+      box_sync_request_refresh();
       break;
     case WEBSOCKET_EVENT_DISCONNECTED:
     case WEBSOCKET_EVENT_CLOSED:
@@ -1035,6 +1167,11 @@ esp_err_t cloud_start(void) {
   }
   s_ws_mutex = xSemaphoreCreateMutex();
   if (s_ws_mutex == NULL) {
+    return ESP_ERR_NO_MEM;
+  }
+  s_miss_mutex = xSemaphoreCreateMutex();
+  s_miss_sem = xSemaphoreCreateBinary();
+  if (s_miss_mutex == NULL || s_miss_sem == NULL) {
     return ESP_ERR_NO_MEM;
   }
   load_token();

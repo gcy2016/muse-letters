@@ -751,9 +751,17 @@ def _timer_log(msg):
     except Exception:
         pass
 
-def _box_play(url):
+def _box_play(url, title="", artist="", dur=0):
+    params = [("url", url)]
+    if title:
+        params.append(("title", str(title)))
+    if artist:
+        params.append(("artist", str(artist)))
+    if dur and int(dur) > 0:
+        params.append(("dur", str(int(dur))))
+    qs = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
     req = urllib.request.Request(
-        BOX_HTTPS + "/play?url=" + urllib.parse.quote(url, safe=""),
+        BOX_HTTPS + "/play?" + qs,
         headers={"X-Canlink-Provision": "1"})
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -761,6 +769,9 @@ def _box_play(url):
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
             return r.status == 200
+    except urllib.error.HTTPError as e:
+        _timer_log(f"box /play HTTP {e.code}: {e.reason}")
+        return False
     except Exception as e:
         _timer_log(f"box /play failed: {e!r}")
         return False
@@ -817,12 +828,19 @@ def try_start_timer(user_text):
 # for requests the user routes to the phone.
 # Config: VG_MUSIC_FETCHER_URL env or music_fetcher_url in relay.json;
 # empty = song requests disabled (fall through to normal chat).
-MUSIC_FETCHER_URL = os.environ.get("VG_MUSIC_FETCHER_URL", "")
+MUSIC_FETCHER_URL = os.environ.get("VG_MUSIC_FETCHER_URL", "").strip()
 if not MUSIC_FETCHER_URL:
-    try:
-        MUSIC_FETCHER_URL = str(json.load(open("D:/miu/voice-gateway/relay.json")).get("music_fetcher_url", ""))
-    except Exception:
-        MUSIC_FETCHER_URL = ""
+    for _rp in (
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay.json"),
+        "D:/miu/voice-gateway/relay.json",
+    ):
+        try:
+            with open(_rp, encoding="utf-8") as _rf:
+                MUSIC_FETCHER_URL = str(json.load(_rf).get("music_fetcher_url", "")).strip()
+            if MUSIC_FETCHER_URL:
+                break
+        except Exception:
+            pass
 
 PRESET_PLAYLIST = [
     {"title": "断桥残雪", "artist": "许嵩"},
@@ -834,7 +852,9 @@ PRESET_PLAYLIST = [
 ]
 
 _SONG_REQ_RE = re.compile(
-    r"^(?:请|麻烦|帮我|给我|我想听|想听|来一首|来首|放一首|放首|播放|放|听一首|听首|点一首|点首|点歌)"
+    r"^(?:(?:请|麻烦|帮我|给我)\s*)?"
+    r"(?:我想听|想听|来一首|来首|放一首|放首|播放|听一首|听首|点一首|点首|点歌|"
+    r"放(?![下心假学弃松开在到进出回走过大小慢快着了个这那]))"
     r"\s*(?:《(?P<book>[^》]{1,30})》|(?P<plain>[^，。！？,.!?]{1,30}?))"
     r"(?:这首歌|的歌|歌)?\s*[。！？.!?]*$")
 
@@ -845,10 +865,10 @@ def _song_parse(user_text):
     if not m:
         return None
     name = (m.group("book") or m.group("plain") or "").strip()
-    if not name or name in ("歌", "音乐", "一首歌"):
+    if not name or name in ("歌", "音乐", "一首歌", "首", "一首"):
         return None
     artist = ""
-    for sep in ("的", "唱的"):
+    for sep in ("唱的", "的"):
         if sep in name:
             head, _, tail = name.partition(sep)
             if head and tail:
@@ -875,11 +895,18 @@ def _fetch_song_url(title, artist):
 
 def _song_worker(title, artist):
     try:
-        url, real_title, _dur = _fetch_song_url(title, artist)
-        if url and _box_play(url):
-            _timer_log(f"song playing: {real_title} by {artist}")
-        else:
-            _timer_log(f"song push failed: {title}")
+        url, real_title, dur = _fetch_song_url(title, artist)
+        if not url:
+            _timer_log(f"song fetch returned empty url: {title}")
+            return
+        # Box returns HTTP 400 "voice busy" while still speaking the TTS ack;
+        # retry briefly so playback starts smoothly right after the ack finishes.
+        for attempt in range(15):
+            if _box_play(url, title=real_title or title, artist=artist, dur=dur):
+                _timer_log(f"song playing (attempt {attempt + 1}): {real_title} by {artist}")
+                return
+            time.sleep(1.0)
+        _timer_log(f"song push failed after retries: {title}")
     except Exception as e:
         _timer_log(f"song fetch failed {title!r}: {e!r}")
 

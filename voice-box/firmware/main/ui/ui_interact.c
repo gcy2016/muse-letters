@@ -36,10 +36,24 @@ static void back_cb(lv_event_t *e) {
   ui_manager_goto(UI_PAGE_HOME);
 }
 
+static void miss_action(void *ud);
+
+static void interact_miss_done_cb(miss_you_result_t r, void *ud) {
+  (void)ud;
+  if (r == MISS_YOU_OK) {
+    ui_manager_show_toast("已经告诉噜噜小兵啦～", 2400);
+  } else {
+    ui_manager_show_toast_cb("未发出，点此重试", 4500, miss_action, NULL);
+  }
+}
+
 static void miss_action(void *ud) {
   (void)ud;
-  miss_you_result_t r = box_send_miss_you();
+  miss_you_result_t r = box_send_miss_you_async(interact_miss_done_cb, NULL);
   switch (r) {
+    case MISS_YOU_SENDING:
+      ui_manager_show_toast("正在告诉噜噜小兵…", 3500);
+      break;
     case MISS_YOU_OK:
       ui_manager_show_toast("已经告诉噜噜小兵啦～", 2400);
       break;
@@ -54,7 +68,7 @@ static void miss_action(void *ud) {
       break;
     case MISS_YOU_OFFLINE:
     case MISS_YOU_FAILED:
-      ui_manager_show_toast_cb("未发出，点此重试", 4000, miss_action, NULL);
+      ui_manager_show_toast_cb("未发出，点此重试", 4500, miss_action, NULL);
       break;
   }
   ui_interact_refresh();
@@ -127,7 +141,6 @@ static void open_msg_detail(size_t idx) {
   if (!box_inbox_get(idx, &s_cur_msg)) return;
   if (!s_cur_msg.read && s_cur_msg.id[0]) {
     box_inbox_mark_read(s_cur_msg.id);
-    cloud_send_msg_read(s_cur_msg.id);
     lv_async_call(async_refresh_cb, NULL);
   }
   if (s_detail_modal) {

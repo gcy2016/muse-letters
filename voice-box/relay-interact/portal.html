@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="小噜信箱">
+<title>小噜信箱 · 语音盒子互动后台</title>
+<style>
+  :root {
+    --bg: #f6f8fc;
+    --card: #ffffff;
+    --card-alt: #eef3fa;
+    --text: #1c2838;
+    --muted: #6c7a8e;
+    --primary: #4f7cff;
+    --accent: #ff6b8b;
+    --accent-soft: #fff0f4;
+    --ok: #22a06b;
+    --warn: #d9822b;
+    --danger: #d93848;
+    --radius: 16px;
+    --shadow: 0 4px 18px rgba(28,40,56,.06);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+    padding-bottom: calc(74px + env(safe-area-inset-bottom));
+  }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 14px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 4px 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-dot {
+    width: 12px; height: 12px; border-radius: 50%; background: #bcc5d3;
+    box-shadow: 0 0 0 4px rgba(188,197,211,.25);
+  }
+  .brand-dot.on { background: var(--ok); box-shadow: 0 0 0 4px rgba(34,160,107,.2); }
+  h1 { font-size: 19px; margin: 0; font-weight: 700; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .card {
+    background: var(--card); border-radius: var(--radius); padding: 16px;
+    box-shadow: var(--shadow); margin-bottom: 14px;
+  }
+  .card h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
+  input, textarea, select {
+    width: 100%; border: 1.5px solid #dce4f0; border-radius: 12px;
+    padding: 10px 12px; font-size: 15px; color: var(--text); background: #fff;
+    outline: none; font-family: inherit;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--primary); }
+  textarea { min-height: 82px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  button {
+    border: 0; border-radius: 12px; padding: 11px 16px; font-size: 14px;
+    font-weight: 600; cursor: pointer; font-family: inherit; transition: opacity .15s, transform .1s;
+  }
+  button:active { transform: scale(.98); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-accent { background: var(--accent); color: #fff; }
+  .btn-soft { background: var(--card-alt); color: var(--text); }
+  .btn-danger { background: #fdecef; color: var(--danger); padding: 6px 10px; font-size: 12px; }
+  .btn-sm { padding: 7px 12px; font-size: 12px; border-radius: 10px; }
+  .pill {
+    display: inline-block; padding: 2px 8px; border-radius: 99px;
+    font-size: 11px; font-weight: 600;
+  }
+  .pill-ok { background: #e6f7ef; color: var(--ok); }
+  .pill-warn { background: #fff4e5; color: var(--warn); }
+  .pill-muted { background: var(--card-alt); color: var(--muted); }
+  .pill-accent { background: var(--accent-soft); color: var(--accent); }
+  .pill-danger { background: #fdecef; color: var(--danger); }
+  .item {
+    border-top: 1px solid #eef2f7; padding: 11px 0;
+  }
+  .item:first-of-type { border-top: 0; padding-top: 2px; }
+  .item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .item-body { margin-top: 5px; font-size: 14px; word-break: break-word; }
+  .rec-box {
+    background: var(--card-alt); border-radius: 12px; padding: 10px 12px;
+    margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  }
+  .rec-box audio { width: 100%; height: 36px; margin-top: 4px; }
+  .tabs {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    background: rgba(255,255,255,.94); backdrop-filter: blur(12px);
+    border-top: 1px solid #e6ecf5; display: flex; justify-content: center;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); z-index: 20;
+  }
+  .tabs-inner { display: flex; width: 100%; max-width: 560px; gap: 6px; }
+  .tab {
+    flex: 1; background: transparent; color: var(--muted); padding: 8px 4px;
+    font-size: 13px; border-radius: 10px;
+  }
+  .tab.active { background: #edf2ff; color: var(--primary); }
+  .hidden { display: none !important; }
+  .toast {
+    position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
+    background: rgba(28,40,56,.92); color: #fff; padding: 9px 16px;
+    border-radius: 99px; font-size: 13px; z-index: 99; max-width: 90vw;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
+  }
+  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+  .stat { background: var(--card-alt); border-radius: 12px; padding: 10px; text-align: center; }
+  .stat b { display: block; font-size: 18px; color: var(--text); }
+  .stat span { font-size: 11px; color: var(--muted); }
+  .quote-preview {
+    background: linear-gradient(135deg, #fff5f8, #f2f6ff);
+    border-radius: 14px; padding: 14px; margin-top: 10px;
+  }
+</style>
+</head>
+<body>
+<div id="toast" class="toast hidden"></div>
+
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div id="onlineDot" class="brand-dot"></div>
+      <div>
+        <h1>小噜信箱</h1>
+        <div id="onlineSub" class="sub">未登录</div>
+      </div>
+    </div>
+    <button id="logoutBtn" class="btn-soft btn-sm hidden" onclick="logout()">退出</button>
+  </header>
+
+  <!-- Login Card -->
+  <div id="loginCard" class="card">
+    <h2>访问验证</h2>
+    <p class="sub" style="margin-top:0">请输入访问密钥，验证后会保存在本机浏览器中。</p>
+    <input id="tokenInput" type="password" placeholder="输入访问密钥" autocomplete="current-password">
+    <div style="margin-top:12px">
+      <button class="btn-primary" style="width:100%" onclick="doLogin()">进入后台</button>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="appArea" class="hidden">
+    <!-- TAB 1: Messages -->
+    <section id="tab-msg">
+      <div class="card">
+        <h2>
+          <span>给盒子发留言</span>
+          <span id="msgStatBadge" class="pill pill-muted">--</span>
+        </h2>
+        <div class="row">
+          <div>
+            <label>署名</label>
+            <input id="msgSender" value="噜噜小兵" maxlength="20">
+          </div>
+          <div>
+            <label>定时发送（留空=立刻）</label>
+            <input id="msgSched" type="datetime-local">
+          </div>
+        </div>
+        <label>留言内容</label>
+        <textarea id="msgText" placeholder="写一句悄悄话，或者配合下面录一段语音～"></textarea>
+
+        <div class="rec-box">
+          <button id="recBtn" class="btn-accent btn-sm" onclick="toggleRec('msg')">🎤 开始录音</button>
+          <label class="btn-soft btn-sm" style="margin:0;cursor:pointer;color:var(--text)">
+            📁 选音频文件
+            <input id="msgFile" type="file" accept="audio/*" class="hidden" onchange="uploadAudioFile(this.files[0],'msg')">
+          </label>
+          <span id="msgRecStatus" class="sub">可选：录制语音留言</span>
+          <button id="msgClearVoice" class="btn-danger hidden" onclick="clearVoice('msg')">清除语音</button>
+          <audio id="msgAudioPrev" controls class="hidden"></audio>
+        </div>
+
+        <div style="margin-top:14px" class="row">
+          <button id="sendMsgBtn" class="btn-primary" onclick="sendMessage()">发送留言</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>已发留言记录</span>
+          <button class="btn-soft btn-sm" onclick="loadMessages()">刷新</button>
+        </h2>
+        <div id="msgList"><div class="sub">加载中…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Daily Quotes & Anniversary -->
+    <section id="tab-daily" class="hidden">
+      <div class="card">
+        <h2>恋爱天数设置</h2>
+        <div class="row">
+          <input id="loveDate" type="date">
+          <button class="btn-primary" style="flex:0 0 auto" onclick="saveProfile()">保存</button>
+        </div>
+        <div id="loveDaysHint" class="sub" style="margin-top:6px"></div>
+
+        <div id="todayPreview" class="quote-preview">
+          <div class="sub">今日盒子展示预览</div>
+          <div id="todayTitle" style="font-weight:700;margin-top:4px;color:var(--accent)"></div>
+          <div id="todayShort" style="font-size:15px;font-weight:600;margin-top:4px"></div>
+          <div id="todayLong" class="sub" style="margin-top:4px;color:var(--text)"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>新增情话 / 纪念日祝福</h2>
+        <div class="row">
+          <div>
+            <label>生效方式</label>
+            <select id="qMode" onchange="updateDateMode()">
+              <option value="pool">每日轮播池（平时随机轮换）</option>
+              <option value="annual">每年固定日（MM-DD，如生日/纪念日）</option>
+              <option value="exact">指定某一天（YYYY-MM-DD）</option>
+            </select>
+          </div>
+          <div id="qDateWrap" class="hidden">
+            <label id="qDateLabel">日期</label>
+            <input id="qDate" placeholder="02-14 或 2026-12-28">
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label>节日标签</label>
+            <select id="qTag">
+              <option value="">无（普通情话）</option>
+              <option value="anniversary">恋爱纪念日</option>
+              <option value="birthday">生日</option>
+              <option value="valentine">情人节</option>
+              <option value="newyear">跨年</option>
+              <option value="custom">自定义纪念日</option>
+            </select>
+          </div>
+          <div>
+            <label>节日标题（首页胶囊/弹窗标题）</label>
+            <input id="qTitle" placeholder="如：恋爱纪念日快乐" maxlength="32">
+          </div>
+        </div>
+
+        <label>首页短句（建议 24 字内）</label>
+        <input id="qShort" placeholder="如：每天醒来第一个想见的就是你～" maxlength="80">
+
+        <label>展开长文（可选，点首页卡片展开）</label>
+        <textarea id="qLong" placeholder="可以写更长一点的祝福…"></textarea>
+
+        <div class="rec-box">
+          <button id="qRecBtn" class="btn-accent btn-sm" onclick="toggleRec('quote')">🎤 录祝福语音</button>
+          <label class="btn-soft btn-sm" style="margin:0;cursor:pointer;color:var(--text)">
+            📁 选音频
+            <input id="qFile" type="file" accept="audio/*" class="hidden" onchange="uploadAudioFile(this.files[0],'quote')">
+          </label>
+          <span id="qRecStatus" class="sub">可选：附带一段语音祝福</span>
+          <button id="qClearVoice" class="btn-danger hidden" onclick="clearVoice('quote')">清除</button>
+          <audio id="qAudioPrev" controls class="hidden"></audio>
+        </div>
+
+        <div style="margin-top:14px">
+          <button class="btn-primary" style="width:100%" onclick="saveQuote()">保存并同步到盒子</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>情话与纪念日列表</h2>
+        <div id="quoteList"><div class="sub">加载中…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Status & Miss You -->
+    <section id="tab-status" class="hidden">
+      <div class="card">
+        <h2>
+          <span>盒子运行状态</span>
+          <button class="btn-soft btn-sm" onclick="loadOverview()">刷新</button>
+        </h2>
+        <div class="stat-grid">
+          <div class="stat"><b id="stOnline">--</b><span>云端状态</span></div>
+          <div class="stat"><b id="stFw">--</b><span>固件版本</span></div>
+          <div class="stat"><b id="stIp">--</b><span>局域网 IP</span></div>
+        </div>
+        <div class="row">
+          <button class="btn-soft" onclick="refreshBoxNow()">立即同步到盒子</button>
+          <button class="btn-accent" onclick="testDingTalk()">测试钉钉提醒</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>最近「想你了」记录</h2>
+        <div id="missList"><div class="sub">暂无记录</div></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<nav id="tabBar" class="tabs hidden">
+  <div class="tabs-inner">
+    <button class="tab active" data-tab="msg" onclick="switchTab('msg')">💌 发留言</button>
+    <button class="tab" data-tab="daily" onclick="switchTab('daily')">🌸 情话纪念日</button>
+    <button class="tab" data-tab="status" onclick="switchTab('status')">♥ 想你了/状态</button>
+  </div>
+</nav>
+
+<script>
+const LS_KEY = 'lulu_box_portal_token';
+let TOKEN = localStorage.getItem(LS_KEY) || '';
+let voiceState = {
+  msg: { url: '', dur: 0 },
+  quote: { url: '', dur: 0 },
+};
+let activeRec = null;
+let recChunks = [];
+let recTimer = null;
+let recSec = 0;
+let recTarget = '';
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Authorization': 'Bearer ' + TOKEN }, opts.headers || {});
+  if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  if (res.status === 401) {
+    logout(true);
+    throw new Error('密钥无效，请重新登录');
+  }
+  const txt = await res.text();
+  let data = {};
+  try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
+  if (!res.ok) throw new Error(data.error || data.raw || ('HTTP ' + res.status));
+  return data;
+}
+
+function fmtTime(ep) {
+  if (!ep) return '--';
+  const d = new Date(ep * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function doLogin() {
+  const v = document.getElementById('tokenInput').value.trim();
+  if (!v) return toast('请输入密钥');
+  TOKEN = v;
+  try {
+    await loadAll();
+    localStorage.setItem(LS_KEY, TOKEN);
+    showApp();
+    toast('登录成功');
+  } catch (e) {
+    TOKEN = '';
+    toast(e.message);
+  }
+}
+
+function logout(silent) {
+  TOKEN = '';
+  localStorage.removeItem(LS_KEY);
+  document.getElementById('loginCard').classList.remove('hidden');
+  document.getElementById('appArea').classList.add('hidden');
+  document.getElementById('tabBar').classList.add('hidden');
+  document.getElementById('logoutBtn').classList.add('hidden');
+  document.getElementById('onlineDot').classList.remove('on');
+  document.getElementById('onlineSub').textContent = '未登录';
+  if (!silent) toast('已退出');
+}
+
+function showApp() {
+  document.getElementById('loginCard').classList.add('hidden');
+  document.getElementById('appArea').classList.remove('hidden');
+  document.getElementById('tabBar').classList.remove('hidden');
+  document.getElementById('logoutBtn').classList.remove('hidden');
+}
+
+function switchTab(name) {
+  ['msg', 'daily', 'status'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+  });
+  document.querySelectorAll('.tab').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === name);
+  });
+  if (name === 'msg') loadMessages();
+  if (name === 'daily') loadDaily();
+  if (name === 'status') loadOverview();
+}
+
+async function loadAll() {
+  await Promise.all([loadOverview(), loadMessages(), loadDaily()]);
+}
+
+async function loadOverview() {
+  const d = await api('/api/box-admin/overview');
+  const st = d.status || {};
+  const on = !!st.connected;
+  document.getElementById('onlineDot').classList.toggle('on', on);
+  document.getElementById('onlineSub').textContent = on
+    ? `盒子在线 · ${st.fw || ''}`
+    : `盒子离线 · 最后在线 ${fmtTime(st.last_seen)}`;
+  document.getElementById('stOnline').textContent = on ? '在线' : '离线';
+  document.getElementById('stFw').textContent = (st.fw || '--').replace('-voice', '');
+  document.getElementById('stIp').textContent = (st.sta && st.sta.ip) || '--';
+  const mc = d.msg_counts || {};
+  document.getElementById('msgStatBadge').textContent = `未读 ${mc.unread || 0} · 待发 ${mc.pending || 0}`;
+
+  const ml = d.miss_you_log || [];
+  const box = document.getElementById('missList');
+  if (!ml.length) {
+    box.innerHTML = '<div class="sub">还没有收到「想你了」记录～</div>';
+  } else {
+    box.innerHTML = ml.map(x => `
+      <div class="item">
+        <div class="item-head">
+          <span>♥ ${fmtTime(x.created_at)}</span>
+          <span class="pill ${x.notify_ok ? 'pill-ok' : 'pill-danger'}">${x.notify_ok ? '钉钉已送达' : '通知失败'}</span>
+        </div>
+        ${x.notify_ok ? '' : `<div class="sub" style="margin-top:4px">${esc(x.notify_detail)}</div>`}
+      </div>
+    `).join('');
+  }
+}
+
+async function loadMessages() {
+  const d = await api('/api/box-admin/messages');
+  const list = d.messages || [];
+  const el = document.getElementById('msgList');
+  if (!list.length) {
+    el.innerHTML = '<div class="sub">还没有发过留言，写第一条吧～</div>';
+    return;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  el.innerHTML = list.map(m => {
+    let badge = '<span class="pill pill-muted">离线暂存</span>';
+    if (m.read_at) badge = `<span class="pill pill-ok">已读 ✓ ${fmtTime(m.read_at)}</span>`;
+    else if (m.delivered) badge = '<span class="pill pill-accent">已送达盒子</span>';
+    else if (m.deliver_at > now) badge = `<span class="pill pill-warn">定时 ${fmtTime(m.deliver_at)}</span>`;
+    return `
+      <div class="item">
+        <div class="item-head">
+          <span>${esc(m.sender)} · ${fmtTime(m.created_at)}</span>
+          <span>${badge} <button class="btn-danger" onclick="delMsg('${esc(m.id)}')">删</button></span>
+        </div>
+        ${m.text ? `<div class="item-body">${esc(m.text)}</div>` : ''}
+        ${m.voice_url ? `<div style="margin-top:6px"><audio controls src="${esc(m.voice_url)}" style="width:100%;height:34px"></audio></div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+async function sendMessage() {
+  const sender = document.getElementById('msgSender').value.trim() || '噜噜小兵';
+  const text = document.getElementById('msgText').value.trim();
+  const sched = document.getElementById('msgSched').value;
+  const v = voiceState.msg;
+  if (!text && !v.url) return toast('请输入文字或录制一段语音');
+  const btn = document.getElementById('sendMsgBtn');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/box-admin/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        sender, text,
+        voice_url: v.url,
+        voice_dur_sec: v.dur,
+        deliver_at_iso: sched ? sched + ':00+08:00' : '',
+      }),
+    });
+    document.getElementById('msgText').value = '';
+    document.getElementById('msgSched').value = '';
+    clearVoice('msg');
+    toast(r.scheduled ? '定时留言已排程' : (r.delivered_now ? '已送达盒子！' : '盒子离线，已暂存等上线补发'));
+    loadMessages();
+    loadOverview();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function delMsg(id) {
+  if (!confirm('删除这条记录？')) return;
+  await api('/api/box-admin/messages/' + encodeURIComponent(id), { method: 'DELETE' });
+  loadMessages();
+  loadOverview();
+}
+
+function updateDateMode() {
+  const mode = document.getElementById('qMode').value;
+  const wrap = document.getElementById('qDateWrap');
+  const inp = document.getElementById('qDate');
+  const lbl = document.getElementById('qDateLabel');
+  if (mode === 'pool') {
+    wrap.classList.add('hidden');
+    inp.value = '';
+  } else if (mode === 'annual') {
+    wrap.classList.remove('hidden');
+    lbl.textContent = '每年月日（MM-DD）';
+    inp.type = 'text';
+    inp.placeholder = '例如 05-20';
+  } else {
+    wrap.classList.remove('hidden');
+    lbl.textContent = '指定日期';
+    inp.type = 'date';
+  }
+}
+
+async function loadDaily() {
+  const d = await api('/api/box-admin/daily');
+  const ld = d.love_start_date || '';
+  document.getElementById('loveDate').value = ld;
+  if (ld) {
+    const diff = Math.floor((Date.now() + 8*3600*1000) / 86400000) - Math.floor(Date.parse(ld + 'T00:00:00Z') / 86400000) + 1;
+    document.getElementById('loveDaysHint').textContent = diff > 0 ? `盒子首页将显示：恋爱第 ${diff} 天` : '日期须早于今天';
+  } else {
+    document.getElementById('loveDaysHint').textContent = '未设置，设置后盒子首页自动显示「恋爱第 N 天」';
+  }
+  const t = d.today || {};
+  document.getElementById('todayTitle').textContent = t.special_title || (t.date_ymd ? `今日（${t.date_ymd}）` : '');
+  document.getElementById('todayShort').textContent = t.short_text || '';
+  document.getElementById('todayLong').textContent = t.long_text && t.long_text !== t.short_text ? t.long_text : '';
+
+  const list = d.quotes || [];
+  const el = document.getElementById('quoteList');
+  if (!list.length) {
+    el.innerHTML = '<div class="sub">还没有自定义情话，添加几句就会每天轮播啦～</div>';
+    return;
+  }
+  el.innerHTML = list.map(q => `
+    <div class="item">
+      <div class="item-head">
+        <span>${q.date_ymd ? `<span class="pill pill-accent">${esc(q.date_ymd)}</span>` : '<span class="pill pill-muted">每日轮播</span>'} ${esc(q.special_title)}</span>
+        <button class="btn-danger" onclick="delQuote(${q.id})">删</button>
+      </div>
+      <div class="item-body"><b>${esc(q.short_text)}</b>${q.long_text && q.long_text !== q.short_text ? `<div class="sub" style="margin-top:3px;color:var(--text)">${esc(q.long_text)}</div>` : ''}</div>
+      ${q.voice_url ? `<div style="margin-top:6px"><audio controls src="${esc(q.voice_url)}" style="width:100%;height:34px"></audio></div>` : ''}
+    </div>
+  `).join('');
+}
+
+async function saveProfile() {
+  const love_start_date = document.getElementById('loveDate').value.trim();
+  try {
+    const r = await api('/api/box-admin/profile', {
+      method: 'POST',
+      body: JSON.stringify({ love_start_date }),
+    });
+    toast(r.pushed ? '已保存并通知盒子立即刷新' : '已保存，盒子上线后生效');
+    loadDaily();
+  } catch (e) { toast(e.message); }
+}
+
+async function saveQuote() {
+  const mode = document.getElementById('qMode').value;
+  let date_ymd = mode === 'pool' ? '' : document.getElementById('qDate').value.trim();
+  const short_text = document.getElementById('qShort').value.trim();
+  const long_text = document.getElementById('qLong').value.trim();
+  const special_tag = document.getElementById('qTag').value;
+  const special_title = document.getElementById('qTitle').value.trim();
+  const v = voiceState.quote;
+  if (!short_text && !long_text) return toast('请填写情话内容');
+  try {
+    const r = await api('/api/box-admin/quotes', {
+      method: 'POST',
+      body: JSON.stringify({
+        date_ymd, short_text, long_text, special_tag, special_title, voice_url: v.url,
+      }),
+    });
+    document.getElementById('qShort').value = '';
+    document.getElementById('qLong').value = '';
+    document.getElementById('qTitle').value = '';
+    clearVoice('quote');
+    toast(r.pushed ? '已保存并同步到盒子' : '已保存');
+    loadDaily();
+  } catch (e) { toast(e.message); }
+}
+
+async function delQuote(id) {
+  if (!confirm('删除这条情话？')) return;
+  await api('/api/box-admin/quotes/' + id, { method: 'DELETE' });
+  loadDaily();
+}
+
+async function refreshBoxNow() {
+  const r = await api('/api/box-admin/refresh', { method: 'POST', body: '{}' });
+  toast(r.pushed_daily ? `已推送刷新（补发留言 ${r.delivered_msgs} 条）` : '盒子当前离线');
+  loadOverview();
+}
+
+async function testDingTalk() {
+  try {
+    const r = await api('/api/box-admin/test-dingtalk', { method: 'POST', body: '{}' });
+    toast(r.ok ? '钉钉提醒已发送，请查收！' : ('发送失败：' + r.detail));
+  } catch (e) { toast(e.message); }
+}
+
+// ---- Audio Recording & Upload ----
+function uiIds(target) {
+  return target === 'msg'
+    ? { btn: 'recBtn', status: 'msgRecStatus', clear: 'msgClearVoice', prev: 'msgAudioPrev' }
+    : { btn: 'qRecBtn', status: 'qRecStatus', clear: 'qClearVoice', prev: 'qAudioPrev' };
+}
+
+function clearVoice(target) {
+  voiceState[target] = { url: '', dur: 0 };
+  const ids = uiIds(target);
+  document.getElementById(ids.status).textContent = target === 'msg' ? '可选：录制语音留言' : '可选：附带一段语音祝福';
+  document.getElementById(ids.clear).classList.add('hidden');
+  const prev = document.getElementById(ids.prev);
+  prev.classList.add('hidden');
+  prev.removeAttribute('src');
+}
+
+async function uploadAudioFile(blob, target) {
+  if (!blob) return;
+  const ids = uiIds(target);
+  document.getElementById(ids.status).textContent = '正在转码上传…';
+  const fd = new FormData();
+  const name = blob.name || (blob.type && blob.type.includes('mp4') ? 'rec.m4a' : 'rec.webm');
+  fd.append('file', blob, name);
+  try {
+    const r = await api('/api/box-admin/upload-audio', { method: 'POST', body: fd });
+    voiceState[target] = { url: r.voice_url, dur: r.voice_dur_sec || 0 };
+    document.getElementById(ids.status).textContent = `语音就绪（${r.voice_dur_sec || 0} 秒）`;
+    document.getElementById(ids.clear).classList.remove('hidden');
+    const prev = document.getElementById(ids.prev);
+    prev.src = r.voice_url;
+    prev.classList.remove('hidden');
+    toast('语音上传成功');
+  } catch (e) {
+    document.getElementById(ids.status).textContent = '上传失败：' + e.message;
+    toast('语音上传失败');
+  }
+}
+
+async function toggleRec(target) {
+  if (activeRec) {
+    activeRec.stop();
+    return;
+  }
+  if (!navigator.mediaDevices || !window.MediaRecorder) {
+    return toast('当前浏览器不支持直接录音，请点「选音频文件」上传');
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg']
+      .find(m => MediaRecorder.isTypeSupported(m)) || '';
+    activeRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    recChunks = [];
+    recTarget = target;
+    recSec = 0;
+    const ids = uiIds(target);
+    document.getElementById(ids.btn).textContent = '⏹ 停止录音 (0s)';
+    recTimer = setInterval(() => {
+      recSec++;
+      document.getElementById(ids.btn).textContent = `⏹ 停止录音 (${recSec}s)`;
+      if (recSec >= 60 && activeRec) activeRec.stop();
+    }, 1000);
+    activeRec.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+    activeRec.onstop = async () => {
+      clearInterval(recTimer);
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(recChunks, { type: activeRec.mimeType || 'audio/webm' });
+      const tgt = recTarget;
+      activeRec = null;
+      document.getElementById(uiIds(tgt).btn).textContent = tgt === 'msg' ? '🎤 开始录音' : '🎤 录祝福语音';
+      await uploadAudioFile(blob, tgt);
+    };
+    activeRec.start();
+  } catch (e) {
+    toast('无法打开麦克风：' + e.message);
+  }
+}
+
+// Init
+if (TOKEN) {
+  loadAll().then(() => showApp()).catch(() => logout(true));
+}
+</script>
+</body>
+</html>

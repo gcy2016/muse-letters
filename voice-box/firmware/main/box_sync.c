@@ -56,6 +56,7 @@ static box_new_msg_cb_t s_new_msg_cb;
 static miss_you_mode_t s_miss_you_mode = MISS_YOU_MODE_NOT_CONNECTED;
 static bool s_miss_you_sent_once;
 static int64_t s_last_miss_you_us;
+static volatile bool s_miss_sending;
 
 static int64_t s_last_weather_fetch_ms = -WEATHER_REFRESH_MS;
 static char s_daily_fetched_ymd[16];
@@ -699,7 +700,7 @@ static void box_sync_task(void *arg) {
       }
     }
     if (online && cloud_sync_configured()) {
-      char today_ymd[16] = "";
+      char today_ymd[40] = "";
       bool synced = box_time_synced();
       if (synced) {
         time_t epoch = 0;
@@ -1026,6 +1027,76 @@ int box_miss_you_cooldown_sec(void) {
   return rem;
 }
 
+typedef struct {
+  miss_you_done_cb_t cb;
+  void *user_data;
+} miss_you_job_t;
+
+static void miss_you_worker_task(void *arg) {
+  miss_you_job_t *job = (miss_you_job_t *)arg;
+  bool server_ok = false;
+  bool acked = cloud_send_miss_you_wait(8000, &server_ok);
+  miss_you_result_t res = (acked && server_ok) ? MISS_YOU_OK : MISS_YOU_FAILED;
+  if (res == MISS_YOU_OK) {
+    lock();
+    s_miss_you_sent_once = true;
+    s_last_miss_you_us = esp_timer_get_time();
+    unlock();
+  }
+  s_miss_sending = false;
+  if (job && job->cb) {
+    job->cb(res, job->user_data);
+  }
+  notify_data_cb();
+  free(job);
+  vTaskDelete(NULL);
+}
+
+miss_you_result_t box_send_miss_you_async(miss_you_done_cb_t cb, void *user_data) {
+  int64_t now_us = esp_timer_get_time();
+  miss_you_mode_t mode;
+  lock();
+  if (s_miss_you_sent_once && (now_us - s_last_miss_you_us) < MISS_YOU_COOLDOWN_US) {
+    unlock();
+    return MISS_YOU_THROTTLED;
+  }
+  mode = s_miss_you_mode;
+  unlock();
+
+  if (mode == MISS_YOU_MODE_MOCK_OK) {
+    lock();
+    s_miss_you_sent_once = true;
+    s_last_miss_you_us = now_us;
+    unlock();
+    return MISS_YOU_OK;
+  }
+  if (mode == MISS_YOU_MODE_MOCK_FAIL) {
+    return MISS_YOU_FAILED;
+  }
+  if (!wifi_sta_up()) {
+    return MISS_YOU_OFFLINE;
+  }
+  if (!cloud_connected()) {
+    return MISS_YOU_NOT_CONNECTED;
+  }
+  if (s_miss_sending) {
+    return MISS_YOU_SENDING;
+  }
+  miss_you_job_t *job = calloc(1, sizeof(*job));
+  if (job == NULL) {
+    return MISS_YOU_FAILED;
+  }
+  job->cb = cb;
+  job->user_data = user_data;
+  s_miss_sending = true;
+  if (xTaskCreate(miss_you_worker_task, "miss_you", 4096, job, 4, NULL) != pdPASS) {
+    s_miss_sending = false;
+    free(job);
+    return MISS_YOU_FAILED;
+  }
+  return MISS_YOU_SENDING;
+}
+
 miss_you_result_t box_send_miss_you(void) {
   int64_t now_us = esp_timer_get_time();
   miss_you_mode_t mode;
@@ -1044,7 +1115,9 @@ miss_you_result_t box_send_miss_you(void) {
     res = MISS_YOU_FAILED;
   } else {
     if (cloud_connected()) {
-      res = cloud_send_miss_you() ? MISS_YOU_OK : MISS_YOU_FAILED;
+      bool server_ok = false;
+      bool acked = cloud_send_miss_you_wait(8000, &server_ok);
+      res = (acked && server_ok) ? MISS_YOU_OK : MISS_YOU_FAILED;
     } else if (!wifi_sta_up()) {
       return MISS_YOU_OFFLINE;
     } else {
@@ -1052,10 +1125,12 @@ miss_you_result_t box_send_miss_you(void) {
     }
   }
 
-  lock();
-  s_miss_you_sent_once = true;
-  s_last_miss_you_us = now_us;
-  unlock();
+  if (res == MISS_YOU_OK) {
+    lock();
+    s_miss_you_sent_once = true;
+    s_last_miss_you_us = now_us;
+    unlock();
+  }
   return res;
 }
 

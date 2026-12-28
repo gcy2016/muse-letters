@@ -76,7 +76,10 @@ typedef enum {
   MISS_YOU_NOT_CONNECTED,   // remote channel not configured / mock off
   MISS_YOU_OFFLINE,         // Wi-Fi offline
   MISS_YOU_FAILED,          // send failed / mock fail
+  MISS_YOU_SENDING,         // async send in flight, awaiting server ACK
 } miss_you_result_t;
+
+typedef void (*miss_you_done_cb_t)(miss_you_result_t result, void *user_data);
 
 typedef enum {
   MISS_YOU_MODE_NOT_CONNECTED = 0,
@@ -118,6 +121,7 @@ void box_inbox_clear(void);
 
 // Miss-you button with 10s rate limit.
 miss_you_result_t box_send_miss_you(void);
+miss_you_result_t box_send_miss_you_async(miss_you_done_cb_t cb, void *user_data);
 int box_miss_you_cooldown_sec(void);
 void box_set_miss_you_mode(miss_you_mode_t mode);
 miss_you_mode_t box_get_miss_you_mode(void);

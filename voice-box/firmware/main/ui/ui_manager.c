@@ -560,6 +560,13 @@ static void on_ota_offer(const char *url, const char *version, bool force) {
   xQueueSend(s_evt_q, &ev, 0);
 }
 
+static void on_update_status(bool up_to_date, const char *version) {
+  (void)version;
+  if (up_to_date) {
+    ui_manager_show_toast("已是最新版本", 2200);
+  }
+}
+
 // --- LVGL Task --------------------------------------------------------------
 
 static void lvgl_task(void *arg) {
@@ -647,6 +654,7 @@ esp_err_t ui_manager_start(void) {
   box_sync_set_data_cb(on_sync_data);
   box_sync_set_new_msg_cb(on_new_msg);
   cloud_set_ota_offer_cb(on_ota_offer);
+  cloud_set_update_status_cb(on_update_status);
 
   BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl_ui", 8192, NULL, 3, &s_lvgl_task, 0);
   if (ok != pdPASS) {
