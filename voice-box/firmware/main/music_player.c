@@ -148,51 +148,10 @@ uint32_t music_total_bytes(void) { return s_total_bytes; }
 uint32_t music_downloaded_bytes(void) { return s_downloaded; }
 uint32_t music_elapsed_sec(void) { return s_elapsed_sec; }
 
-// Wake pad (parameters ear-tuned by the user 2026-12-02): 0.5 s of pink
-// noise at ~0.05 FS before content whenever the speaker has been idle for
-// >= 15 s. The pad itself is largely swallowed by the amp waking up, which
-// is exactly its job; content then starts intact at full volume.
-#define WAKE_PAD_MS 500
-#define WAKE_PAD_AMP 0.05f
-#define WAKE_PAD_IDLE_MS 15000
-static int64_t s_last_end_ms = -WAKE_PAD_IDLE_MS;
-
-static uint32_t s_rng_state = 0x2545F491u;
-static float s_pink_b0 = 0, s_pink_b1 = 0, s_pink_b2 = 0;
-static float pink_noise_sample(void) {
-  // Paul Kellett's pink filter over LCG white noise.
-  s_rng_state = s_rng_state * 1664525u + 1013904223u;
-  float white = (float)(int32_t)s_rng_state / 2147483648.0f;
-  s_pink_b0 = 0.99765f * s_pink_b0 + white * 0.0990460f;
-  s_pink_b1 = 0.96300f * s_pink_b1 + white * 0.2965164f;
-  s_pink_b2 = 0.57000f * s_pink_b2 + white * 1.0526913f;
-  return (s_pink_b0 + s_pink_b1 + s_pink_b2 + white * 0.1848f) * 0.5f;
-}
-
-static void play_wake_pad(int rate, int ch) {
-  if (rate <= 0) return;
-  if (ch <= 0) ch = 1;
-  size_t total = (size_t)rate * WAKE_PAD_MS / 1000;
-  size_t edge = (size_t)rate / 100;  // 10 ms fades against clicks
-  static int16_t buf[2048];
-  size_t done = 0;
-  while (done < total && !s_stop) {
-    size_t chunk = total - done;
-    if (chunk > 1024) chunk = 1024;
-    for (size_t f = 0; f < chunk; f++) {
-      size_t pos = done + f;
-      float g = 1.0f;
-      if (pos < edge) g = (float)pos / (float)edge;
-      else if (pos >= total - edge) g = (float)(total - pos) / (float)edge;
-      float v = pink_noise_sample() * WAKE_PAD_AMP * g * 32767.0f;
-      if (v > 32767.0f) v = 32767.0f;
-      if (v < -32768.0f) v = -32768.0f;
-      for (int c = 0; c < ch; c++) buf[f * ch + c] = (int16_t)v;
-    }
-    audio_hal_spk_write(buf, chunk * (size_t)ch, 1000);
-    done += chunk;
-  }
-}
+// Note: legacy 0.5 s pink-noise wake pad removed in 1.4.8-voice because
+// fixed 44.1 kHz I2S clock keeps DAC/amp awake and pink noise caused an
+// audible static burst before voice-requested songs (AI_Corp #260).
+static int64_t s_last_end_ms = 0;
 
 int music_volume(void) { return audio_hal_get_volume(); }
 
@@ -328,6 +287,11 @@ static void producer_task(void *arg) {
             finished = true;
             break;
           }
+          // Once prebuffer is healthy, pace Wi-Fi downloads slightly so Core 0
+          // lwIP/Wi-Fi bursts don't starve LVGL touch responsiveness.
+          if (xStreamBufferBytesAvailable(s_ring) >= PREBUF_BYTES) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+          }
         } else if (r == 0) {
           if (esp_http_client_is_complete_data_received(client)) {
             finished = true;
@@ -378,7 +342,8 @@ static void player_task(void *arg) {
   }
   s_prod_done = false;
   s_downloaded = 0;
-  if (xTaskCreate(producer_task, "prod", 8192, NULL, 4, NULL) != pdPASS) {
+  if (xTaskCreatePinnedToCore(producer_task, "prod", 8192, NULL, 3, NULL, 1) !=
+      pdPASS) {
     ESP_LOGE(TAG, "producer start failed");
     vStreamBufferDeleteWithCaps(s_ring);
     s_ring = NULL;
@@ -407,10 +372,13 @@ static void player_task(void *arg) {
   }
   {
     size_t out_cap = OUT_INIT_CAP;
+    size_t in_pos = 0;
     size_t in_len = 0;
     bool src_done = false;
     bool format_set = false;
     bool pad_done = false;
+    bool id3_checked = false;
+    size_t id3_skip_rem = 0;
     bool pause_flushed = false;
     uint32_t cur_rate = 0;
     uint8_t cur_ch = 0;
@@ -427,28 +395,65 @@ static void player_task(void *arg) {
       }
       pause_flushed = false;
 
-      // Refill the decode input from the ring.
-      if (in_len < IN_CAP) {
-        size_t got = xStreamBufferReceive(s_ring, inbuf + in_len,
-                                          IN_CAP - in_len, pdMS_TO_TICKS(200));
-        if (got > 0) {
-          in_len += got;
-        } else if (s_prod_done &&
-                   xStreamBufferBytesAvailable(s_ring) == 0) {
-          src_done = true;
+      // Compact input buffer only when remaining unread bytes are low,
+      // avoiding a 48 KB PSRAM memmove on every decoded MP3 frame.
+      size_t avail = in_len - in_pos;
+      if (avail < 8192) {
+        if (in_pos > 0) {
+          if (avail > 0) {
+            memmove(inbuf, inbuf + in_pos, avail);
+          }
+          in_len = avail;
+          in_pos = 0;
+        }
+        if (in_len < IN_CAP) {
+          size_t got = xStreamBufferReceive(s_ring, inbuf + in_len,
+                                            IN_CAP - in_len, pdMS_TO_TICKS(200));
+          if (got > 0) {
+            in_len += got;
+          } else if (s_prod_done &&
+                     xStreamBufferBytesAvailable(s_ring) == 0) {
+            src_done = true;
+          }
         }
       }
-      if (in_len == 0) {
+      avail = in_len - in_pos;
+      if (avail == 0) {
         if (src_done) break;
         continue;
       }
 
-      // Decode as much as possible from the buffer.
+      // Skip any leading ID3v2 metadata tag cleanly so decoder never emits
+      // first-frame resync noise on tracks with embedded cover art.
+      if (!id3_checked && avail >= 10) {
+        id3_checked = true;
+        const uint8_t *h = inbuf + in_pos;
+        if (h[0] == 'I' && h[1] == 'D' && h[2] == '3' &&
+            (h[6] & 0x80) == 0 && (h[7] & 0x80) == 0 &&
+            (h[8] & 0x80) == 0 && (h[9] & 0x80) == 0) {
+          size_t tag_sz = ((size_t)h[6] << 21) | ((size_t)h[7] << 14) |
+                          ((size_t)h[8] << 7) | (size_t)h[9];
+          id3_skip_rem = 10 + tag_sz + ((h[5] & 0x10) ? 10 : 0);
+          ESP_LOGI(TAG, "skipping ID3v2 tag (%u bytes)", (unsigned)id3_skip_rem);
+        }
+      }
+      if (id3_skip_rem > 0) {
+        size_t take = avail < id3_skip_rem ? avail : id3_skip_rem;
+        in_pos += take;
+        id3_skip_rem -= take;
+        continue;
+      }
+
+      // Decode frames directly from inbuf + in_pos with zero per-frame memmove.
       bool progress = false;
-      while (in_len > 0 && !s_stop && !s_paused) {
+      while ((in_len - in_pos) > 0 && !s_stop && !s_paused) {
+        size_t rem = in_len - in_pos;
+        if (rem < 4096 && !src_done && xStreamBufferBytesAvailable(s_ring) > 0) {
+          break;  // refill before hitting end of buffer
+        }
         esp_audio_dec_in_raw_t raw = {
-            .buffer = inbuf,
-            .len = (uint32_t)in_len,
+            .buffer = inbuf + in_pos,
+            .len = (uint32_t)rem,
             .consumed = 0,
             .frame_recover = ESP_AUDIO_DEC_RECOVERY_NONE,
         };
@@ -472,20 +477,18 @@ static void player_task(void *arg) {
           out_cap = frame.needed_size;
           continue;
         }
-        if (raw.consumed > in_len) raw.consumed = (uint32_t)in_len;
+        if (raw.consumed > rem) raw.consumed = (uint32_t)rem;
         if (raw.consumed > 0) {
-          in_len -= raw.consumed;
-          if (in_len > 0) memmove(inbuf, inbuf + raw.consumed, in_len);
+          in_pos += raw.consumed;
           progress = true;
         }
         if (derr != ESP_AUDIO_ERR_OK) {
           if (raw.consumed == 0) {
-            if (in_len > 16 && !src_done && in_len < IN_CAP) {
+            if (rem > 16 && !src_done && rem < IN_CAP) {
               break;  // need more data to resync
             }
-            if (in_len > 1) {  // skip a byte to resync
-              in_len -= 1;
-              memmove(inbuf, inbuf + 1, in_len);
+            if (rem > 1) {  // skip a byte to resync
+              in_pos += 1;
               progress = true;
               continue;
             }
@@ -508,10 +511,7 @@ static void player_task(void *arg) {
           if (format_set) {
             if (!pad_done) {
               pad_done = true;
-              if (esp_timer_get_time() / 1000 - s_last_end_ms >=
-                  WAKE_PAD_IDLE_MS) {
-                play_wake_pad(cur_rate, cur_ch ? cur_ch : 1);
-              }
+              audio_hal_spk_flush_silence();
             }
             // Output goes straight to audio_hal_spk_write(), which applies the
             // unified system volume (no duplicate scaling here).
@@ -529,9 +529,8 @@ static void player_task(void *arg) {
       }
       if (!progress) {
         if (src_done) break;
-        if (in_len >= IN_CAP) {  // full of undecodable data: drop a byte
-          in_len -= 1;
-          memmove(inbuf, inbuf + 1, in_len);
+        if ((in_len - in_pos) >= IN_CAP) {  // full of undecodable data: drop a byte
+          in_pos += 1;
         }
       }
     }
@@ -609,7 +608,8 @@ static esp_err_t start_track_internal(const music_track_t *track,
   s_elapsed_sec = 0;
   s_paused = false;
   s_stop = false;
-  if (xTaskCreate(player_task, "music", 16384, NULL, 5, NULL) != pdPASS) {
+  if (xTaskCreatePinnedToCore(player_task, "music", 16384, NULL, 4, NULL, 1) !=
+      pdPASS) {
     return ESP_ERR_NO_MEM;
   }
   return ESP_OK;

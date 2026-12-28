@@ -964,12 +964,12 @@ def _song_worker(title, artist):
             return
         play_url = _register_song_proxy(url)
         # Box returns HTTP 400 "voice busy" while still speaking the TTS ack;
-        # retry briefly so playback starts smoothly right after the ack finishes.
-        for attempt in range(15):
+        # retry rapidly so playback latches right as the ack finishes.
+        for attempt in range(35):
             if _box_play(play_url, title=real_title or title, artist=artist, dur=dur):
                 _timer_log(f"song playing (attempt {attempt + 1}): {real_title} by {artist} via {play_url}")
                 return
-            time.sleep(1.0)
+            time.sleep(0.4)
         _timer_log(f"song push failed after retries: {title}")
     except Exception as e:
         _timer_log(f"song fetch failed {title!r}: {e!r}")

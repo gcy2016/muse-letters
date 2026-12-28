@@ -31,6 +31,7 @@ typedef struct {
   bool streamed;      // true if NDJSON stream succeeded, false if legacy fallback
   bool tts_ok;
   bool filtered_noise; // true when gateway classified input as echo/noise ("filtered")
+  bool skip_followup;  // true when gateway starts a song ("song"), skip 5s follow-up
 } voice_ask_reply_t;
 
 esp_err_t voice_gateway_stt_init(void);

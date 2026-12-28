@@ -512,8 +512,6 @@ static void fast_timer_cb(lv_timer_t *t) {
   (void)t;
   if (s_page == UI_PAGE_TOUCH_TEST && s_scr_touch_test) {
     ui_touch_test_tick();
-  } else if (s_page == UI_PAGE_MUSIC && s_scr_music) {
-    ui_music_refresh();
   }
 }
 
@@ -656,7 +654,7 @@ esp_err_t ui_manager_start(void) {
   cloud_set_ota_offer_cb(on_ota_offer);
   cloud_set_update_status_cb(on_update_status);
 
-  BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl_ui", 8192, NULL, 3, &s_lvgl_task, 0);
+  BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl_ui", 8192, NULL, 4, &s_lvgl_task, 0);
   if (ok != pdPASS) {
     vQueueDeleteWithCaps(s_evt_q);
     s_evt_q = NULL;

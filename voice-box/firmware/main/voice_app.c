@@ -515,7 +515,10 @@ static void voice_play_task(void *arg) {
   }
 }
 
+static bool s_last_turn_skip_followup = false;
+
 static bool handle_voice_turn(const int16_t *pcm, size_t sample_count) {
+  s_last_turn_skip_followup = false;
   s_state = VOICE_STATE_THINKING;
   emit_ui(VOICE_UI_EVT_THINKING, VOICE_ERR_NONE, 0, "");
 
@@ -628,6 +631,10 @@ static bool handle_voice_turn(const int16_t *pcm, size_t sample_count) {
     return false;
   }
 
+  s_last_turn_skip_followup = reply.skip_followup;
+  if (s_last_turn_skip_followup) {
+    ESP_LOGI(TAG, "song turn done; skipping 5s follow-up window for instant playback");
+  }
   voice_gateway_free_reply(&reply);
   return true;
 }
@@ -997,9 +1004,10 @@ static void voice_task(void *arg) {
         }
 
         if (!s_stop_req) {
-          vTaskDelay(pdMS_TO_TICKS(POST_SPEAK_COOLDOWN_MS));
+          vTaskDelay(pdMS_TO_TICKS(s_last_turn_skip_followup ? 150 : POST_SPEAK_COOLDOWN_MS));
         }
-        if (turn_ok && !s_stop_req && CONFIG_VOICE_FOLLOWUP_WINDOW_MS > 0 &&
+        if (turn_ok && !s_stop_req && !s_last_turn_skip_followup &&
+            CONFIG_VOICE_FOLLOWUP_WINDOW_MS > 0 &&
             wifi_sta_up() && voice_config_has_token()) {
           // 1.3.17/1.3.18: reopen listening without wake word (5 s window)
           voice_gateway_clear_abort();

@@ -50,12 +50,36 @@ static void fmt_mmss(uint32_t sec, char *buf, size_t len) {
   snprintf(buf, len, "%02lu:%02lu", (unsigned long)(sec / 60), (unsigned long)(sec % 60));
 }
 
+static volatile bool s_track_ctrl_busy = false;
+
+static void track_ctrl_task(void *arg) {
+  int op = (int)(intptr_t)arg;
+  if (op < 0) {
+    music_prev();
+  } else if (op > 0) {
+    music_next();
+  } else {
+    const char *url = music_current_url();
+    if (url && url[0]) music_play_url(url);
+  }
+  s_track_ctrl_busy = false;
+  vTaskDelete(NULL);
+}
+
+static void launch_track_ctrl(int op) {
+  if (s_track_ctrl_busy) return;
+  s_track_ctrl_busy = true;
+  if (xTaskCreatePinnedToCore(track_ctrl_task, "m_ctrl", 4096,
+                              (void *)(intptr_t)op, 3, NULL, 1) != pdPASS) {
+    s_track_ctrl_busy = false;
+  }
+}
+
 static void prev_cb(lv_event_t *e) {
   (void)e;
   ui_manager_note_touch();
   if (music_can_prev()) {
-    music_prev();
-    ui_music_refresh();
+    launch_track_ctrl(-1);
   }
 }
 
@@ -66,25 +90,25 @@ static void play_cb(lv_event_t *e) {
   music_get_info(&info);
   if (info.playing && !info.paused) {
     music_pause();
+    ui_music_refresh();
   } else if (info.paused) {
     music_resume();
+    ui_music_refresh();
   } else {
     const char *url = music_current_url();
     if (url && url[0]) {
-      music_play_url(url);
+      launch_track_ctrl(0);
     } else {
       ui_manager_show_toast("暂无播放记录", 1800);
     }
   }
-  ui_music_refresh();
 }
 
 static void next_cb(lv_event_t *e) {
   (void)e;
   ui_manager_note_touch();
   if (music_can_next()) {
-    music_next();
-    ui_music_refresh();
+    launch_track_ctrl(+1);
   }
 }
 
@@ -480,12 +504,28 @@ void ui_music_refresh(void) {
   const char *url = music_current_url();
   bool has_track = (url && url[0] != '\0') || info.title[0] != '\0' || info.playing;
 
-  if (!has_track) {
-    lv_label_set_text(s_title_lbl, "无播放记录");
-    lv_label_set_text(s_artist_lbl, "");
-  } else {
-    lv_label_set_text(s_title_lbl, info.title[0] ? info.title : "正在播放");
-    lv_label_set_text(s_artist_lbl, info.artist[0] ? info.artist : "未知歌手");
+  // Dirty-value cache to avoid redundant SPI screen repaints while playing.
+  static char last_title[MUSIC_TITLE_CAP] = "";
+  static char last_artist[MUSIC_ARTIST_CAP] = "";
+  static char last_time[40] = "";
+  static int32_t last_pct = -1;
+  static int last_prog_vis = -1;
+  static int last_err_vis = -1;
+  static int last_playing_ico = -1;
+  static int last_can_prev = -1;
+  static int last_can_next = -1;
+  static int last_vol = -1;
+  static int last_mood = -1;
+
+  const char *want_title = !has_track ? "无播放记录" : (info.title[0] ? info.title : "正在播放");
+  const char *want_artist = !has_track ? "" : (info.artist[0] ? info.artist : "未知歌手");
+  if (strcmp(last_title, want_title) != 0) {
+    strlcpy(last_title, want_title, sizeof(last_title));
+    lv_label_set_text(s_title_lbl, want_title);
+  }
+  if (strcmp(last_artist, want_artist) != 0) {
+    strlcpy(last_artist, want_artist, sizeof(last_artist));
+    lv_label_set_text(s_artist_lbl, want_artist);
   }
 
   char ebuf[16], tbuf[16], line[40];
@@ -495,40 +535,77 @@ void ui_music_refresh(void) {
     snprintf(line, sizeof(line), "%s/%s", ebuf, tbuf);
     uint32_t pct = (info.elapsed_sec * 100U) / info.duration_sec;
     if (pct > 100U) pct = 100U;
-    lv_bar_set_value(s_prog_bar, (int32_t)pct, LV_ANIM_OFF);
-    lv_obj_clear_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+    if ((int32_t)pct != last_pct) {
+      last_pct = (int32_t)pct;
+      lv_bar_set_value(s_prog_bar, last_pct, LV_ANIM_OFF);
+    }
+    if (last_prog_vis != 1) {
+      last_prog_vis = 1;
+      lv_obj_clear_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+    }
   } else {
     snprintf(line, sizeof(line), "%s", ebuf);
-    lv_obj_add_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+    if (last_prog_vis != 0) {
+      last_prog_vis = 0;
+      lv_obj_add_flag(s_prog_bar, LV_OBJ_FLAG_HIDDEN);
+    }
   }
-  lv_label_set_text(s_time_lbl, line);
-
-  if (info.err[0]) {
-    lv_label_set_text(s_err_lbl, "播放失败，请重试");
-    lv_obj_clear_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_add_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+  if (strcmp(last_time, line) != 0) {
+    strlcpy(last_time, line, sizeof(last_time));
+    lv_label_set_text(s_time_lbl, line);
   }
 
-  lv_label_set_text(s_btn_play_icon, (info.playing && !info.paused) ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+  int err_vis = info.err[0] ? 1 : 0;
+  if (err_vis != last_err_vis) {
+    last_err_vis = err_vis;
+    if (err_vis) {
+      lv_label_set_text(s_err_lbl, "播放失败，请重试");
+      lv_obj_clear_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_err_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
 
-  if (info.can_prev) lv_obj_clear_state(s_btn_prev, LV_STATE_DISABLED);
-  else lv_obj_add_state(s_btn_prev, LV_STATE_DISABLED);
-  lv_obj_set_style_opa(s_btn_prev, info.can_prev ? LV_OPA_COVER : LV_OPA_40, 0);
+  int play_ico = (info.playing && !info.paused) ? 1 : 0;
+  if (play_ico != last_playing_ico) {
+    last_playing_ico = play_ico;
+    lv_label_set_text(s_btn_play_icon, play_ico ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+  }
 
-  if (info.can_next) lv_obj_clear_state(s_btn_next, LV_STATE_DISABLED);
-  else lv_obj_add_state(s_btn_next, LV_STATE_DISABLED);
-  lv_obj_set_style_opa(s_btn_next, info.can_next ? LV_OPA_COVER : LV_OPA_40, 0);
+  int cp = info.can_prev ? 1 : 0;
+  if (cp != last_can_prev) {
+    last_can_prev = cp;
+    if (cp) lv_obj_clear_state(s_btn_prev, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_btn_prev, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_btn_prev, cp ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+
+  int cn = info.can_next ? 1 : 0;
+  if (cn != last_can_next) {
+    last_can_next = cn;
+    if (cn) lv_obj_clear_state(s_btn_next, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_btn_next, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_btn_next, cn ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
 
   int vol = audio_hal_get_volume();
   if (vol < 0) vol = 0;
   if (vol > 100) vol = 100;
-  lv_bar_set_value(s_vol_bar, vol, LV_ANIM_OFF);
-  char vb[16];
-  snprintf(vb, sizeof(vb), "%d%%", vol);
-  lv_label_set_text(s_vol_lbl, vb);
+  if (vol != last_vol) {
+    last_vol = vol;
+    lv_bar_set_value(s_vol_bar, vol, LV_ANIM_OFF);
+    char vb[16];
+    snprintf(vb, sizeof(vb), "%d%%", vol);
+    lv_label_set_text(s_vol_lbl, vb);
+  }
 
   if (s_lulu) {
-    ui_lulu_set_base_mood(s_lulu, (info.playing && !info.paused) ? LULU_MOOD_MUSIC : (s_night ? LULU_MOOD_SLEEP : LULU_MOOD_IDLE));
+    ui_lulu_mood_t want_mood = (info.playing && !info.paused)
+                                   ? LULU_MOOD_MUSIC
+                                   : (s_night ? LULU_MOOD_SLEEP : LULU_MOOD_IDLE);
+    if ((int)want_mood != last_mood) {
+      last_mood = (int)want_mood;
+      ui_lulu_set_base_mood(s_lulu, want_mood);
+    }
   }
 }

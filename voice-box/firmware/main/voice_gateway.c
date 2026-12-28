@@ -1171,6 +1171,7 @@ typedef struct {
   bool stream_error;
   bool saw_done;
   bool filtered_noise;
+  bool skip_followup;
   bool history_updated;
   bool first_chunk_logged;
   uint32_t enqueued_chunks;
@@ -1336,9 +1337,12 @@ static void stream_handle_ndjson_line(stream_ask_ctx_t *st, char *raw_line) {
   } else if (strcmp(type, "done") == 0) {
     st->saw_done = true;
     const cJSON *jlane = cJSON_GetObjectItemCaseSensitive(root, "lane");
-    if (cJSON_IsString(jlane) && jlane->valuestring != NULL &&
-        strcmp(jlane->valuestring, "filtered") == 0) {
-      st->filtered_noise = true;
+    if (cJSON_IsString(jlane) && jlane->valuestring != NULL) {
+      if (strcmp(jlane->valuestring, "filtered") == 0) {
+        st->filtered_noise = true;
+      } else if (strcmp(jlane->valuestring, "song") == 0) {
+        st->skip_followup = true;
+      }
     }
     const cJSON *jrt = cJSON_GetObjectItemCaseSensitive(root, "reply_text");
     if (cJSON_IsString(jrt) && jrt->valuestring != NULL) {
@@ -1487,9 +1491,12 @@ static esp_err_t voice_gateway_ask_legacy(const char *user_text,
   const cJSON *b64 = cJSON_GetObjectItemCaseSensitive(root, "audio_b64");
   const cJSON *jlane = cJSON_GetObjectItemCaseSensitive(root, "lane");
 
-  if (cJSON_IsString(jlane) && jlane->valuestring != NULL &&
-      strcmp(jlane->valuestring, "filtered") == 0) {
-    out->filtered_noise = true;
+  if (cJSON_IsString(jlane) && jlane->valuestring != NULL) {
+    if (strcmp(jlane->valuestring, "filtered") == 0) {
+      out->filtered_noise = true;
+    } else if (strcmp(jlane->valuestring, "song") == 0) {
+      out->skip_followup = true;
+    }
   }
   if (cJSON_IsString(rt) && rt->valuestring != NULL) {
     out->reply_text = strdup(rt->valuestring);
@@ -1644,6 +1651,7 @@ esp_err_t voice_gateway_ask(const char *user_text, QueueHandle_t audio_queue,
     out->streamed = true;
     out->tts_ok = (st.enqueued_chunks > 0);
     out->filtered_noise = st.filtered_noise;
+    out->skip_followup = st.skip_followup;
     stream_ctx_cleanup(&st);
     return ESP_OK;
   }
