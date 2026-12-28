@@ -79,6 +79,14 @@ static lv_obj_t *s_clock_modal_time = NULL;
 static lv_obj_t *s_clock_modal_date = NULL;
 static lv_obj_t *s_forecast = NULL;
 static lv_obj_t *s_quote_modal = NULL;
+static lv_obj_t *s_quote_body_lbl = NULL;
+static lv_obj_t *s_quote_prev = NULL;
+static lv_obj_t *s_quote_next = NULL;
+static lv_obj_t *s_quote_pg_lbl = NULL;
+static char s_quote_full[BOX_QUOTE_LONG_LEN + 4];
+static size_t s_quote_offsets[16];
+static size_t s_quote_pages = 1;
+static size_t s_quote_page = 0;
 
 static bool s_night = false;
 
@@ -151,11 +159,92 @@ static void open_clock_modal(void) {
   ui_home_refresh();
 }
 
+static size_t quote_utf8_len(unsigned char c) {
+  if ((c & 0x80) == 0) return 1;
+  if ((c & 0xE0) == 0xC0) return 2;
+  if ((c & 0xF0) == 0xE0) return 3;
+  if ((c & 0xF8) == 0xF0) return 4;
+  return 1;
+}
+
+static size_t quote_paginate(const char *s, size_t max_units, size_t line_units,
+                             size_t *offsets, size_t max_pages) {
+  if (!s || !s[0] || max_pages == 0) return 1;
+  size_t len = strlen(s);
+  size_t pages = 0;
+  size_t pos = 0;
+  while (pos < len && pages < max_pages) {
+    offsets[pages++] = pos;
+    size_t units = 0;
+    while (pos < len) {
+      unsigned char c = (unsigned char)s[pos];
+      size_t clen = quote_utf8_len(c);
+      if (pos + clen > len) clen = len - pos;
+      size_t u = (c == '\n') ? line_units : (clen > 1 ? 2 : 1);
+      if (units > 0 && units + u > max_units) break;
+      units += u;
+      pos += clen;
+    }
+  }
+  offsets[pages] = len;
+  return pages > 0 ? pages : 1;
+}
+
+static void render_quote_page(void) {
+  if (!s_quote_body_lbl) return;
+  if (s_quote_page >= s_quote_pages) s_quote_page = s_quote_pages - 1;
+  size_t start = s_quote_offsets[s_quote_page];
+  size_t end = s_quote_offsets[s_quote_page + 1];
+  size_t n = (end > start) ? (end - start) : 0;
+  char buf[BOX_QUOTE_LONG_LEN + 4];
+  if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+  memcpy(buf, s_quote_full + start, n);
+  buf[n] = '\0';
+  lv_label_set_text(s_quote_body_lbl, buf);
+  if (s_quote_pg_lbl) {
+    char pb[16];
+    snprintf(pb, sizeof(pb), "%u/%u", (unsigned)(s_quote_page + 1), (unsigned)s_quote_pages);
+    lv_label_set_text(s_quote_pg_lbl, pb);
+  }
+  if (s_quote_prev) {
+    bool ok = s_quote_page > 0;
+    if (ok) lv_obj_clear_state(s_quote_prev, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_quote_prev, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_quote_prev, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (s_quote_next) {
+    bool ok = s_quote_page + 1 < s_quote_pages;
+    if (ok) lv_obj_clear_state(s_quote_next, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_quote_next, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_quote_next, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+}
+
+static void quote_prev_cb(lv_event_t *e) {
+  (void)e;
+  if (s_quote_page > 0) {
+    s_quote_page--;
+    render_quote_page();
+  }
+}
+
+static void quote_next_cb(lv_event_t *e) {
+  (void)e;
+  if (s_quote_page + 1 < s_quote_pages) {
+    s_quote_page++;
+    render_quote_page();
+  }
+}
+
 static void quote_modal_close_cb(lv_event_t *e) {
   (void)e;
   if (s_quote_modal) {
     lv_obj_t *old = s_quote_modal;
     s_quote_modal = NULL;
+    s_quote_body_lbl = NULL;
+    s_quote_prev = NULL;
+    s_quote_next = NULL;
+    s_quote_pg_lbl = NULL;
     lv_obj_del_async(old);
   }
 }
@@ -166,11 +255,7 @@ static void quote_voice_btn_cb(lv_event_t *e) {
   box_sync_get_daily(&d);
   if (d.voice_url[0]) {
     music_play_track(d.voice_url, d.special_title[0] ? d.special_title : "每日语音", "小噜", 0);
-    if (s_quote_modal) {
-      lv_obj_t *old = s_quote_modal;
-      s_quote_modal = NULL;
-      lv_obj_del_async(old);
-    }
+    quote_modal_close_cb(NULL);
     ui_manager_goto(UI_PAGE_MUSIC);
   }
 }
@@ -200,31 +285,56 @@ static void open_quote_modal(void) {
   lv_obj_t *title = ui_create_cn_label(card, title_txt, th->primary, true);
   lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
 
-  lv_obj_t *scroll = lv_obj_create(card);
-  ui_style_reset_box(scroll);
-  lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
-  lv_obj_set_size(scroll, 356, d.voice_url[0] ? 132 : 170);
-  lv_obj_align(scroll, LV_ALIGN_TOP_LEFT, 0, 32);
-
   const char *body_txt = d.long_text[0] ? d.long_text : (d.short_text[0] ? d.short_text : "今天也要开开心心呀～");
-  lv_obj_t *body = ui_create_cn_label(scroll, body_txt, th->text, false);
-  lv_obj_set_width(body, 344);
-  lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+  strlcpy(s_quote_full, body_txt, sizeof(s_quote_full));
+  s_quote_pages = quote_paginate(s_quote_full, 200, 40, s_quote_offsets, 15);
+  s_quote_page = 0;
+
+  lv_obj_t *box = lv_obj_create(card);
+  ui_style_reset_box(box);
+  lv_obj_set_size(box, 356, 134);
+  lv_obj_align(box, LV_ALIGN_TOP_LEFT, 0, 32);
+
+  s_quote_body_lbl = ui_create_cn_label(box, "", th->text, false);
+  lv_obj_set_width(s_quote_body_lbl, 352);
+  lv_label_set_long_mode(s_quote_body_lbl, LV_LABEL_LONG_WRAP);
 
   if (d.voice_url[0]) {
     lv_obj_t *vbtn = lv_btn_create(card);
     ui_style_pill_btn(vbtn, th->primary, lv_color_white(), 12);
-    lv_obj_set_size(vbtn, 130, 36);
+    lv_obj_set_size(vbtn, 100, 36);
     lv_obj_align(vbtn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_add_event_cb(vbtn, quote_voice_btn_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *vl = ui_create_cn_label(vbtn, "播放语音", lv_color_white(), false);
-    lv_obj_center(vl);
+    lv_obj_center(ui_create_cn_label(vbtn, "播放语音", lv_color_white(), false));
   }
+
+  if (s_quote_pages > 1) {
+    lv_coord_t px = d.voice_url[0] ? 108 : 0;
+    s_quote_prev = lv_btn_create(card);
+    ui_style_pill_btn(s_quote_prev, th->card_alt, th->text, 10);
+    lv_obj_set_size(s_quote_prev, 44, 36);
+    lv_obj_align(s_quote_prev, LV_ALIGN_BOTTOM_LEFT, px, 0);
+    lv_obj_add_event_cb(s_quote_prev, quote_prev_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(ui_create_icon_label(s_quote_prev, LV_SYMBOL_LEFT, th->text, true));
+
+    s_quote_pg_lbl = ui_create_cn_label(card, "1/1", th->text_muted, false);
+    lv_obj_set_width(s_quote_pg_lbl, 46);
+    lv_obj_set_style_text_align(s_quote_pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_quote_pg_lbl, LV_ALIGN_BOTTOM_LEFT, px + 46, -8);
+
+    s_quote_next = lv_btn_create(card);
+    ui_style_pill_btn(s_quote_next, th->card_alt, th->text, 10);
+    lv_obj_set_size(s_quote_next, 44, 36);
+    lv_obj_align(s_quote_next, LV_ALIGN_BOTTOM_LEFT, px + 94, 0);
+    lv_obj_add_event_cb(s_quote_next, quote_next_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(ui_create_icon_label(s_quote_next, LV_SYMBOL_RIGHT, th->text, true));
+  }
+
+  render_quote_page();
 
   lv_obj_t *cbtn = lv_btn_create(card);
   ui_style_pill_btn(cbtn, th->card_alt, th->text, 12);
-  lv_obj_set_size(cbtn, 100, 36);
+  lv_obj_set_size(cbtn, 88, 36);
   lv_obj_align(cbtn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
   lv_obj_add_event_cb(cbtn, quote_modal_close_cb, LV_EVENT_CLICKED, NULL);
   lv_obj_t *cl = ui_create_cn_label(cbtn, "关闭", th->text, false);

@@ -128,9 +128,18 @@ static const preset_song_t kPresetSongs[] = {
     {"稻香", "周杰伦"},   {"七里香", "周杰伦"}, {"晴天", "周杰伦"},
 };
 #define PRESET_COUNT (sizeof(kPresetSongs) / sizeof(kPresetSongs[0]))
+#define PRESET_PER_PAGE 3
+#define PRESET_PAGES ((PRESET_COUNT + PRESET_PER_PAGE - 1) / PRESET_PER_PAGE)
 
-static lv_obj_t *s_preset_btns[PRESET_COUNT];
-static lv_obj_t *s_preset_lbls[PRESET_COUNT];
+static lv_obj_t *s_preset_box = NULL;
+static lv_obj_t *s_preset_btns[PRESET_PER_PAGE];
+static lv_obj_t *s_preset_lbls[PRESET_PER_PAGE];
+static lv_obj_t *s_preset_prev = NULL;
+static lv_obj_t *s_preset_prev_ico = NULL;
+static lv_obj_t *s_preset_next = NULL;
+static lv_obj_t *s_preset_next_ico = NULL;
+static lv_obj_t *s_preset_pg_lbl = NULL;
+static size_t s_preset_page = 0;
 static volatile bool s_preset_busy = false;
 
 static void preset_song_task(void *arg) {
@@ -179,11 +188,15 @@ static void preset_song_task(void *arg) {
   vTaskDelete(NULL);
 }
 
+static void refresh_preset_page(void);
+
 static void preset_cb(lv_event_t *e) {
   if (ui_manager_swipe_consumed()) return;
   ui_manager_note_touch();
-  const preset_song_t *song = (const preset_song_t *)lv_event_get_user_data(e);
-  if (!song) return;
+  size_t slot = (size_t)(uintptr_t)lv_event_get_user_data(e);
+  size_t idx = s_preset_page * PRESET_PER_PAGE + slot;
+  if (idx >= PRESET_COUNT) return;
+  const preset_song_t *song = &kPresetSongs[idx];
   if (s_preset_busy) {
     ui_manager_show_toast("正在点播中，请稍等", 1500);
     return;
@@ -198,33 +211,108 @@ static void preset_cb(lv_event_t *e) {
   }
 }
 
+static void preset_prev_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  if (s_preset_page > 0) {
+    s_preset_page--;
+    refresh_preset_page();
+  }
+}
+
+static void preset_next_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  if (s_preset_page + 1 < PRESET_PAGES) {
+    s_preset_page++;
+    refresh_preset_page();
+  }
+}
+
+static void refresh_preset_page(void) {
+  if (!s_preset_box) return;
+  const ui_theme_colors_t *th = ui_theme_get(s_night);
+  for (size_t i = 0; i < PRESET_PER_PAGE; i++) {
+    size_t idx = s_preset_page * PRESET_PER_PAGE + i;
+    if (idx < PRESET_COUNT) {
+      char label[96];
+      snprintf(label, sizeof(label), "%s · %s", kPresetSongs[idx].title,
+               kPresetSongs[idx].artist);
+      lv_label_set_text(s_preset_lbls[i], label);
+      ui_style_pill_btn(s_preset_btns[i], th->card_alt, th->text, 10);
+      lv_obj_set_style_text_color(s_preset_lbls[i], th->text, 0);
+      lv_obj_clear_flag(s_preset_btns[i], LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_preset_btns[i], LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+  if (s_preset_pg_lbl) {
+    char pb[16];
+    snprintf(pb, sizeof(pb), "%u/%u", (unsigned)(s_preset_page + 1), (unsigned)PRESET_PAGES);
+    lv_label_set_text(s_preset_pg_lbl, pb);
+    lv_obj_set_style_text_color(s_preset_pg_lbl, th->text_muted, 0);
+  }
+  if (s_preset_prev) {
+    bool ok = s_preset_page > 0;
+    ui_style_pill_btn(s_preset_prev, th->card_alt, th->text, 8);
+    if (s_preset_prev_ico) lv_obj_set_style_text_color(s_preset_prev_ico, th->text, 0);
+    if (ok) lv_obj_clear_state(s_preset_prev, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_preset_prev, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_preset_prev, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (s_preset_next) {
+    bool ok = s_preset_page + 1 < PRESET_PAGES;
+    ui_style_pill_btn(s_preset_next, th->card_alt, th->text, 8);
+    if (s_preset_next_ico) lv_obj_set_style_text_color(s_preset_next_ico, th->text, 0);
+    if (ok) lv_obj_clear_state(s_preset_next, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_preset_next, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_preset_next, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+}
+
 static void build_preset_list(lv_obj_t *parent, const ui_theme_colors_t *th) {
-  lv_obj_t *list = lv_obj_create(parent);
-  ui_style_reset_box(list);
-  lv_obj_set_size(list, 180, 138);
-  lv_obj_set_pos(list, 10, 174);
-  lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(list, 6, 0);
-  for (size_t i = 0; i < PRESET_COUNT; i++) {
-    lv_obj_t *btn = lv_btn_create(list);
+  s_preset_box = lv_obj_create(parent);
+  ui_style_reset_box(s_preset_box);
+  lv_obj_set_size(s_preset_box, 180, 140);
+  lv_obj_set_pos(s_preset_box, 10, 174);
+
+  for (size_t i = 0; i < PRESET_PER_PAGE; i++) {
+    lv_obj_t *btn = lv_btn_create(s_preset_box);
     ui_style_pill_btn(btn, th->card_alt, th->text, 10);
-    lv_obj_set_size(btn, 174, 32);
-    lv_obj_add_event_cb(btn, preset_cb, LV_EVENT_CLICKED,
-                        (void *)&kPresetSongs[i]);
-    char label[96];
-    snprintf(label, sizeof(label), "%s · %s", kPresetSongs[i].title,
-             kPresetSongs[i].artist);
-    lv_obj_t *lbl = ui_create_cn_label(btn, label, th->text, false);
+    lv_obj_set_size(btn, 178, 32);
+    lv_obj_set_pos(btn, 0, (lv_coord_t)(i * 36));
+    lv_obj_add_event_cb(btn, preset_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+    lv_obj_t *lbl = ui_create_cn_label(btn, "", th->text, false);
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(lbl, 160);
+    lv_obj_set_width(lbl, 166);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl);
     s_preset_btns[i] = btn;
     s_preset_lbls[i] = lbl;
   }
+
+  s_preset_prev = lv_btn_create(s_preset_box);
+  ui_style_pill_btn(s_preset_prev, th->card_alt, th->text, 8);
+  lv_obj_set_size(s_preset_prev, 54, 26);
+  lv_obj_set_pos(s_preset_prev, 0, 112);
+  lv_obj_add_event_cb(s_preset_prev, preset_prev_cb, LV_EVENT_CLICKED, NULL);
+  s_preset_prev_ico = ui_create_icon_label(s_preset_prev, LV_SYMBOL_LEFT, th->text, true);
+  lv_obj_center(s_preset_prev_ico);
+
+  s_preset_pg_lbl = ui_create_cn_label(s_preset_box, "1/2", th->text_muted, false);
+  lv_obj_set_width(s_preset_pg_lbl, 64);
+  lv_obj_set_style_text_align(s_preset_pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_pos(s_preset_pg_lbl, 57, 116);
+
+  s_preset_next = lv_btn_create(s_preset_box);
+  ui_style_pill_btn(s_preset_next, th->card_alt, th->text, 8);
+  lv_obj_set_size(s_preset_next, 54, 26);
+  lv_obj_set_pos(s_preset_next, 124, 112);
+  lv_obj_add_event_cb(s_preset_next, preset_next_cb, LV_EVENT_CLICKED, NULL);
+  s_preset_next_ico = ui_create_icon_label(s_preset_next, LV_SYMBOL_RIGHT, th->text, true);
+  lv_obj_center(s_preset_next_ico);
+
+  refresh_preset_page();
 }
 
 lv_obj_t *ui_music_create(void) {
@@ -380,10 +468,7 @@ void ui_music_apply_theme(bool night) {
   ui_style_pill_btn(s_btn_home, th->card_alt, th->text, 12);
   lv_obj_set_style_text_color(s_btn_home_lbl, th->text, 0);
 
-  for (size_t i = 0; i < PRESET_COUNT; i++) {
-    if (s_preset_btns[i]) ui_style_pill_btn(s_preset_btns[i], th->card_alt, th->text, 10);
-    if (s_preset_lbls[i]) lv_obj_set_style_text_color(s_preset_lbls[i], th->text, 0);
-  }
+  refresh_preset_page();
 
   if (s_lulu) ui_lulu_set_night(s_lulu, night);
 }

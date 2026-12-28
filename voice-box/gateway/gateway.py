@@ -674,7 +674,8 @@ def _force_miu(history, user_text):
 # "N\u5206\u949f\u540e\u53eb\u6211\u4e00\u58f0" style requests: ack at once, count down in the
 # gateway, then push the announcement to the box via its LAN /play endpoint.
 TIMER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timer_audio")
-BOX_HTTPS = "https://192.168.31.46"
+BOX_HTTPS = os.environ.get("VG_BOX_URL", "https://192.168.31.45")
+_last_box_ip = ["192.168.31.45"]
 GW_LAN_BASE = "http://192.168.31.32:5055"
 _timers = {}
 _timers_lock = threading.Lock()
@@ -751,8 +752,18 @@ def _timer_log(msg):
     except Exception:
         pass
 
+def _note_box_ip(ip):
+    if ip and ip not in ("127.0.0.1", "::1") and not ip.startswith("127."):
+        _last_box_ip[0] = ip
+
+def _encode_media_url(url):
+    p = urllib.parse.urlsplit(str(url or "").strip())
+    path = urllib.parse.quote(p.path, safe="/:@!$&'()*+,;=%")
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, path, p.query, p.fragment))
+
 def _box_play(url, title="", artist="", dur=0):
-    params = [("url", url)]
+    safe_url = _encode_media_url(url)
+    params = [("url", safe_url)]
     if title:
         params.append(("title", str(title)))
     if artist:
@@ -760,21 +771,33 @@ def _box_play(url, title="", artist="", dur=0):
     if dur and int(dur) > 0:
         params.append(("dur", str(int(dur))))
     qs = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
-    req = urllib.request.Request(
-        BOX_HTTPS + "/play?" + qs,
-        headers={"X-Canlink-Provision": "1"})
+    ip = _last_box_ip[0] or "192.168.31.45"
+    bases = [f"http://{ip}", f"https://{ip}"]
+    if BOX_HTTPS and BOX_HTTPS not in bases:
+        bases.append(BOX_HTTPS)
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    try:
-        with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
-            return r.status == 200
-    except urllib.error.HTTPError as e:
-        _timer_log(f"box /play HTTP {e.code}: {e.reason}")
-        return False
-    except Exception as e:
-        _timer_log(f"box /play failed: {e!r}")
-        return False
+    last_err = None
+    for base in bases:
+        req = urllib.request.Request(
+            base.rstrip("/") + "/play?" + qs,
+            headers={"X-Canlink-Provision": "1"})
+        try:
+            kw = {"context": ctx} if base.startswith("https://") else {}
+            with urllib.request.urlopen(req, timeout=8, **kw) as r:
+                if r.status == 200:
+                    return True
+        except urllib.error.HTTPError as e:
+            last_err = f"{base} HTTP {e.code}: {e.reason}"
+            if e.code == 400:
+                # Box is reachable but currently speaking TTS ack ("voice busy")
+                _timer_log(f"box /play busy: {last_err}")
+                return False
+        except Exception as e:
+            last_err = f"{base} {e!r}"
+    _timer_log(f"box /play failed: {last_err}")
+    return False
 
 def _timer_fire(tid, announce):
     with _timers_lock:
@@ -853,8 +876,9 @@ PRESET_PLAYLIST = [
 
 _SONG_REQ_RE = re.compile(
     r"^(?:(?:请|麻烦|帮我|给我)\s*)?"
-    r"(?:我想听|想听|来一首|来首|放一首|放首|播放|听一首|听首|点一首|点首|点歌|"
-    r"放(?![下心假学弃松开在到进出回走过大小慢快着了个这那]))"
+    r"(?:(?:我想听|想听|播放|点歌)(?:一下|一首|首|个|一段|一曲|曲)?|"
+    r"(?:来|听|点)(?:一下|一首|首|一段|一曲|曲)|"
+    r"放(?:一下|一首|首|一段|一曲|曲|(?![下心假学弃松开在到进出回走过大小慢快着了个这那])))"
     r"\s*(?:《(?P<book>[^》]{1,30})》|(?P<plain>[^，。！？,.!?]{1,30}?))"
     r"(?:这首歌|的歌|歌)?\s*[。！？.!?]*$")
 
@@ -865,7 +889,8 @@ def _song_parse(user_text):
     if not m:
         return None
     name = (m.group("book") or m.group("plain") or "").strip()
-    if not name or name in ("歌", "音乐", "一首歌", "首", "一首"):
+    name = re.sub(r"^(?:一下|一首|首|一段|一曲|曲)\s*", "", name).strip()
+    if not name or name in ("歌", "音乐", "一首歌", "首", "一首", "一下"):
         return None
     artist = ""
     for sep in ("唱的", "的"):
@@ -2436,6 +2461,7 @@ class H(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "not found"}); return
         if self.headers.get("X-Voice-Token") != TOKEN:
             self.send_json(401, {"error": "bad token"}); return
+        _note_box_ip(self.client_address[0] if self.client_address else "")
         if route == "/song":
             # Screen preset tap: {"title": "...", "artist": "..."}
             try:

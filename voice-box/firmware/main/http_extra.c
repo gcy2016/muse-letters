@@ -13,7 +13,9 @@
 #include "box_prefs.h"
 #include "box_sync.h"
 #include "http_extra.h"
+#include "music_player.h"
 #include "ota_update.h"
+#include "voice_app.h"
 #include "voice_config.h"
 #include "wifi_ap.h"
 #include "esp_http_client.h"
@@ -361,6 +363,84 @@ static esp_err_t ui_state_get(httpd_req_t *req) {
   return httpd_resp_send(req, body, len);
 }
 
+static void url_decode_inplace(char *s) {
+  char *dst = s;
+  for (const char *src = s; *src; src++) {
+    if (*src == '%' && src[1] && src[2]) {
+      char hx[3] = {src[1], src[2], '\0'};
+      char *end = NULL;
+      long v = strtol(hx, &end, 16);
+      if (end == hx + 2) {
+        *dst++ = (char)v;
+        src += 2;
+        continue;
+      }
+    } else if (*src == '+') {
+      *dst++ = ' ';
+      continue;
+    }
+    *dst++ = *src;
+  }
+  *dst = '\0';
+}
+
+static esp_err_t play_get(httpd_req_t *req) {
+  char prov[8] = "";
+  if (httpd_req_get_hdr_value_str(req, "X-Canlink-Provision", prov, sizeof(prov)) != ESP_OK ||
+      strcmp(prov, "1") != 0) {
+    return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "forbidden");
+  }
+  char query[1024];
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing url");
+  }
+  char url[MUSIC_URL_CAP] = "";
+  if (httpd_query_key_value(query, "url", url, sizeof(url)) != ESP_OK || url[0] == '\0') {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing url");
+  }
+  url_decode_inplace(url);
+  if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad url");
+  }
+  char title[MUSIC_TITLE_CAP] = "";
+  char artist[MUSIC_ARTIST_CAP] = "";
+  char dur_s[16] = "";
+  uint32_t dur = 0;
+  if (httpd_query_key_value(query, "title", title, sizeof(title)) == ESP_OK) {
+    url_decode_inplace(title);
+  }
+  if (httpd_query_key_value(query, "artist", artist, sizeof(artist)) == ESP_OK) {
+    url_decode_inplace(artist);
+  }
+  if (httpd_query_key_value(query, "dur", dur_s, sizeof(dur_s)) == ESP_OK) {
+    long v = strtol(dur_s, NULL, 10);
+    if (v > 0) dur = (uint32_t)v;
+  }
+  voice_status_t v;
+  voice_app_get_status(&v);
+  if (v.state == VOICE_STATE_LISTENING || v.state == VOICE_STATE_THINKING ||
+      v.state == VOICE_STATE_SPEAKING) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "voice busy");
+  }
+  if (music_play_track(url, title[0] ? title : NULL,
+                       artist[0] ? artist : NULL, dur) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "play failed");
+  }
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_sendstr(req, "{\"ok\":true}\n");
+}
+
+static esp_err_t stop_get(httpd_req_t *req) {
+  char prov[8] = "";
+  if (httpd_req_get_hdr_value_str(req, "X-Canlink-Provision", prov, sizeof(prov)) != ESP_OK ||
+      strcmp(prov, "1") != 0) {
+    return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "forbidden");
+  }
+  music_stop();
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_sendstr(req, "{\"ok\":true}\n");
+}
+
 static void start_task(void *arg) {
   (void)arg;
   vTaskDelay(pdMS_TO_TICKS(15000));
@@ -369,7 +449,7 @@ static void start_task(void *arg) {
   // Must differ from ws_server's default ctrl_port (32768) or httpd_start fails!
   cfg.ctrl_port = 32769;
   cfg.max_open_sockets = 4;
-  cfg.max_uri_handlers = 12;
+  cfg.max_uri_handlers = 14;
   cfg.stack_size = 8192;
   cfg.lru_purge_enable = true;
   httpd_handle_t srv = NULL;
@@ -386,6 +466,8 @@ static void start_task(void *arg) {
   httpd_uri_t u6 = {.uri = "/api/mock/weather", .method = HTTP_POST, .handler = mock_weather_post};
   httpd_uri_t u7 = {.uri = "/api/mock/miss_you_mode", .method = HTTP_POST, .handler = mock_miss_you_mode_post};
   httpd_uri_t u8 = {.uri = "/api/ui/state", .method = HTTP_GET, .handler = ui_state_get};
+  httpd_uri_t u9 = {.uri = "/play", .method = HTTP_GET, .handler = play_get};
+  httpd_uri_t u10 = {.uri = "/stop", .method = HTTP_GET, .handler = stop_get};
   httpd_register_uri_handler(srv, &u1);
   httpd_register_uri_handler(srv, &u2);
   httpd_register_uri_handler(srv, &u3);
@@ -394,6 +476,8 @@ static void start_task(void *arg) {
   httpd_register_uri_handler(srv, &u6);
   httpd_register_uri_handler(srv, &u7);
   httpd_register_uri_handler(srv, &u8);
+  httpd_register_uri_handler(srv, &u9);
+  httpd_register_uri_handler(srv, &u10);
   ESP_LOGI(TAG, "plain HTTP listening on 80 (ctrl_port=%u)", (unsigned)cfg.ctrl_port);
   vTaskDelete(NULL);
 }

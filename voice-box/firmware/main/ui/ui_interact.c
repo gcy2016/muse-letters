@@ -24,11 +24,125 @@ static lv_obj_t *s_bot_bar = NULL;
 static lv_obj_t *s_btn_miss = NULL;
 static lv_obj_t *s_btn_miss_lbl = NULL;
 static lv_obj_t *s_miss_status = NULL;
+static lv_obj_t *s_list_prev = NULL;
+static lv_obj_t *s_list_prev_ico = NULL;
+static lv_obj_t *s_list_next = NULL;
+static lv_obj_t *s_list_next_ico = NULL;
+static lv_obj_t *s_list_pg_lbl = NULL;
+static size_t s_list_page = 0;
 
 static lv_obj_t *s_detail_modal = NULL;
 static lv_obj_t *s_detail_play_lbl = NULL;
+static lv_obj_t *s_detail_body_lbl = NULL;
+static lv_obj_t *s_detail_prev = NULL;
+static lv_obj_t *s_detail_next = NULL;
+static lv_obj_t *s_detail_pg_lbl = NULL;
+static size_t s_detail_offsets[16];
+static size_t s_detail_pages = 1;
+static size_t s_detail_page = 0;
 static box_message_t s_cur_msg;
 static bool s_night = false;
+
+#define INTERACT_PER_PAGE 3
+
+static size_t utf8_char_len(unsigned char c) {
+  if ((c & 0x80) == 0) return 1;
+  if ((c & 0xE0) == 0xC0) return 2;
+  if ((c & 0xF0) == 0xE0) return 3;
+  if ((c & 0xF8) == 0xF0) return 4;
+  return 1;
+}
+
+static size_t paginate_utf8_text(const char *s, size_t max_units, size_t line_units,
+                                 size_t *offsets, size_t max_pages) {
+  if (!s || !s[0] || max_pages == 0) return 0;
+  size_t len = strlen(s);
+  size_t pages = 0;
+  size_t pos = 0;
+  while (pos < len && pages < max_pages) {
+    offsets[pages++] = pos;
+    size_t units = 0;
+    while (pos < len) {
+      unsigned char c = (unsigned char)s[pos];
+      size_t clen = utf8_char_len(c);
+      if (pos + clen > len) clen = len - pos;
+      size_t u = (c == '\n') ? line_units : (clen > 1 ? 2 : 1);
+      if (units > 0 && units + u > max_units) break;
+      units += u;
+      pos += clen;
+    }
+  }
+  offsets[pages] = len;
+  return pages > 0 ? pages : 1;
+}
+
+static void render_detail_text_page(void) {
+  if (!s_detail_body_lbl) return;
+  const char *src = s_cur_msg.text[0] ? s_cur_msg.text : "（空消息）";
+  if (s_detail_page >= s_detail_pages) s_detail_page = s_detail_pages - 1;
+  size_t start = s_detail_offsets[s_detail_page];
+  size_t end = s_detail_offsets[s_detail_page + 1];
+  size_t n = (end > start) ? (end - start) : 0;
+  char buf[BOX_MSG_TEXT_LEN + 4];
+  if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+  memcpy(buf, src + start, n);
+  buf[n] = '\0';
+  lv_label_set_text(s_detail_body_lbl, buf);
+  if (s_detail_pg_lbl) {
+    char pb[16];
+    snprintf(pb, sizeof(pb), "%u/%u", (unsigned)(s_detail_page + 1), (unsigned)s_detail_pages);
+    lv_label_set_text(s_detail_pg_lbl, pb);
+  }
+  if (s_detail_prev) {
+    bool ok = s_detail_page > 0;
+    if (ok) lv_obj_clear_state(s_detail_prev, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_detail_prev, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_detail_prev, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (s_detail_next) {
+    bool ok = s_detail_page + 1 < s_detail_pages;
+    if (ok) lv_obj_clear_state(s_detail_next, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_detail_next, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_detail_next, ok ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+}
+
+static void detail_prev_cb(lv_event_t *e) {
+  (void)e;
+  if (s_detail_page > 0) {
+    s_detail_page--;
+    render_detail_text_page();
+  }
+}
+
+static void detail_next_cb(lv_event_t *e) {
+  (void)e;
+  if (s_detail_page + 1 < s_detail_pages) {
+    s_detail_page++;
+    render_detail_text_page();
+  }
+}
+
+static void list_prev_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  if (s_list_page > 0) {
+    s_list_page--;
+    ui_interact_refresh();
+  }
+}
+
+static void list_next_cb(lv_event_t *e) {
+  (void)e;
+  ui_manager_note_touch();
+  size_t n = box_inbox_count();
+  if (n > BOX_INBOX_MAX) n = BOX_INBOX_MAX;
+  size_t pages = (n + INTERACT_PER_PAGE - 1) / INTERACT_PER_PAGE;
+  if (s_list_page + 1 < pages) {
+    s_list_page++;
+    ui_interact_refresh();
+  }
+}
 
 static void back_cb(lv_event_t *e) {
   (void)e;
@@ -86,6 +200,10 @@ static void detail_close_cb(lv_event_t *e) {
     lv_obj_t *old = s_detail_modal;
     s_detail_modal = NULL;
     s_detail_play_lbl = NULL;
+    s_detail_body_lbl = NULL;
+    s_detail_prev = NULL;
+    s_detail_next = NULL;
+    s_detail_pg_lbl = NULL;
     lv_obj_del_async(old);
   }
 }
@@ -201,16 +319,40 @@ static void open_msg_detail(size_t idx) {
     lv_obj_t *rl = ui_create_cn_label(rbtn, "重播", th->text, false);
     lv_obj_center(rl);
   } else {
-    lv_obj_t *scroll = lv_obj_create(card);
-    ui_style_reset_box(scroll);
-    lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
-    lv_obj_set_size(scroll, 370, 134);
-    lv_obj_align(scroll, LV_ALIGN_TOP_LEFT, 0, 28);
+    const char *src = s_cur_msg.text[0] ? s_cur_msg.text : "（空消息）";
+    s_detail_pages = paginate_utf8_text(src, 210, 42, s_detail_offsets, 15);
+    s_detail_page = 0;
 
-    lv_obj_t *body = ui_create_cn_label(scroll, s_cur_msg.text[0] ? s_cur_msg.text : "（空消息）", th->text, false);
-    lv_obj_set_width(body, 358);
-    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+    lv_obj_t *box = lv_obj_create(card);
+    ui_style_reset_box(box);
+    lv_obj_set_size(box, 370, 134);
+    lv_obj_align(box, LV_ALIGN_TOP_LEFT, 0, 28);
+
+    s_detail_body_lbl = ui_create_cn_label(box, "", th->text, false);
+    lv_obj_set_width(s_detail_body_lbl, 366);
+    lv_label_set_long_mode(s_detail_body_lbl, LV_LABEL_LONG_WRAP);
+
+    if (s_detail_pages > 1) {
+      s_detail_prev = lv_btn_create(card);
+      ui_style_pill_btn(s_detail_prev, th->card_alt, th->text, 10);
+      lv_obj_set_size(s_detail_prev, 56, 36);
+      lv_obj_align(s_detail_prev, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+      lv_obj_add_event_cb(s_detail_prev, detail_prev_cb, LV_EVENT_CLICKED, NULL);
+      lv_obj_center(ui_create_icon_label(s_detail_prev, LV_SYMBOL_LEFT, th->text, true));
+
+      s_detail_pg_lbl = ui_create_cn_label(card, "1/1", th->text_muted, false);
+      lv_obj_set_width(s_detail_pg_lbl, 60);
+      lv_obj_set_style_text_align(s_detail_pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_align(s_detail_pg_lbl, LV_ALIGN_BOTTOM_LEFT, 60, -8);
+
+      s_detail_next = lv_btn_create(card);
+      ui_style_pill_btn(s_detail_next, th->card_alt, th->text, 10);
+      lv_obj_set_size(s_detail_next, 56, 36);
+      lv_obj_align(s_detail_next, LV_ALIGN_BOTTOM_LEFT, 124, 0);
+      lv_obj_add_event_cb(s_detail_next, detail_next_cb, LV_EVENT_CLICKED, NULL);
+      lv_obj_center(ui_create_icon_label(s_detail_next, LV_SYMBOL_RIGHT, th->text, true));
+    }
+    render_detail_text_page();
   }
 
   lv_obj_t *cbtn = lv_btn_create(card);
@@ -264,17 +406,15 @@ lv_obj_t *ui_interact_create(void) {
   s_pending_lbl = ui_create_cn_label(s_pending_pill, "待对接", th->accent, false);
   lv_obj_center(s_pending_lbl);
 
-  // Scrollable list area
+  // Paginated list area (non-scrollable, 3 rows per page)
   s_list = lv_obj_create(s_scr);
   ui_style_reset_box(s_list);
   lv_obj_set_size(s_list, 464, 214);
   lv_obj_set_pos(s_list, 8, 50);
-  lv_obj_add_flag(s_list, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
   lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(s_list, 8, 0);
 
-  // Bottom quick action bar
+  // Bottom quick action + pagination bar
   s_bot_bar = lv_obj_create(s_scr);
   ui_style_reset_box(s_bot_bar);
   lv_obj_set_size(s_bot_bar, 480, 50);
@@ -284,14 +424,35 @@ lv_obj_t *ui_interact_create(void) {
 
   s_btn_miss = lv_btn_create(s_bot_bar);
   ui_style_pill_btn(s_btn_miss, th->accent, lv_color_white(), 16);
-  lv_obj_set_size(s_btn_miss, 148, 36);
-  lv_obj_align(s_btn_miss, LV_ALIGN_LEFT_MID, 14, 0);
+  lv_obj_set_size(s_btn_miss, 118, 36);
+  lv_obj_align(s_btn_miss, LV_ALIGN_LEFT_MID, 12, 0);
   lv_obj_add_event_cb(s_btn_miss, miss_btn_cb, LV_EVENT_CLICKED, NULL);
   s_btn_miss_lbl = ui_create_cn_label(s_btn_miss, "想你了", lv_color_white(), false);
   lv_obj_center(s_btn_miss_lbl);
 
   s_miss_status = ui_create_cn_label(s_bot_bar, "", th->text_muted, false);
-  lv_obj_align(s_miss_status, LV_ALIGN_RIGHT_MID, -16, 0);
+  lv_obj_align(s_miss_status, LV_ALIGN_LEFT_MID, 140, 0);
+
+  s_list_prev = lv_btn_create(s_bot_bar);
+  ui_style_pill_btn(s_list_prev, th->card_alt, th->text, 10);
+  lv_obj_set_size(s_list_prev, 52, 34);
+  lv_obj_align(s_list_prev, LV_ALIGN_RIGHT_MID, -126, 0);
+  lv_obj_add_event_cb(s_list_prev, list_prev_cb, LV_EVENT_CLICKED, NULL);
+  s_list_prev_ico = ui_create_icon_label(s_list_prev, LV_SYMBOL_LEFT, th->text, true);
+  lv_obj_center(s_list_prev_ico);
+
+  s_list_pg_lbl = ui_create_cn_label(s_bot_bar, "1/1", th->text_muted, false);
+  lv_obj_set_width(s_list_pg_lbl, 56);
+  lv_obj_set_style_text_align(s_list_pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(s_list_pg_lbl, LV_ALIGN_RIGHT_MID, -68, 0);
+
+  s_list_next = lv_btn_create(s_bot_bar);
+  ui_style_pill_btn(s_list_next, th->card_alt, th->text, 10);
+  lv_obj_set_size(s_list_next, 52, 34);
+  lv_obj_align(s_list_next, LV_ALIGN_RIGHT_MID, -12, 0);
+  lv_obj_add_event_cb(s_list_next, list_next_cb, LV_EVENT_CLICKED, NULL);
+  s_list_next_ico = ui_create_icon_label(s_list_next, LV_SYMBOL_RIGHT, th->text, true);
+  lv_obj_center(s_list_next_ico);
 
   return s_scr;
 }
@@ -312,6 +473,11 @@ void ui_interact_apply_theme(bool night) {
   ui_style_pill_btn(s_btn_miss, th->accent, lv_color_white(), 16);
   lv_obj_set_style_text_color(s_btn_miss_lbl, lv_color_white(), 0);
   lv_obj_set_style_text_color(s_miss_status, th->text_muted, 0);
+  ui_style_pill_btn(s_list_prev, th->card_alt, th->text, 10);
+  lv_obj_set_style_text_color(s_list_prev_ico, th->text, 0);
+  lv_obj_set_style_text_color(s_list_pg_lbl, th->text_muted, 0);
+  ui_style_pill_btn(s_list_next, th->card_alt, th->text, 10);
+  lv_obj_set_style_text_color(s_list_next_ico, th->text, 0);
 }
 
 void ui_interact_refresh(void) {
@@ -338,6 +504,31 @@ void ui_interact_refresh(void) {
 
   lv_obj_clean(s_list);
   size_t n = box_inbox_count();
+  if (n > BOX_INBOX_MAX) n = BOX_INBOX_MAX;
+  size_t total_pages = (n == 0) ? 1 : ((n + INTERACT_PER_PAGE - 1) / INTERACT_PER_PAGE);
+  if (s_list_page >= total_pages) s_list_page = total_pages - 1;
+
+  if (total_pages > 1) {
+    lv_obj_clear_flag(s_list_prev, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_list_pg_lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_list_next, LV_OBJ_FLAG_HIDDEN);
+    char pb[16];
+    snprintf(pb, sizeof(pb), "%u/%u", (unsigned)(s_list_page + 1), (unsigned)total_pages);
+    lv_label_set_text(s_list_pg_lbl, pb);
+    bool can_prev = s_list_page > 0;
+    bool can_next = s_list_page + 1 < total_pages;
+    if (can_prev) lv_obj_clear_state(s_list_prev, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_list_prev, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_list_prev, can_prev ? LV_OPA_COVER : LV_OPA_40, 0);
+    if (can_next) lv_obj_clear_state(s_list_next, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_list_next, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_list_next, can_next ? LV_OPA_COVER : LV_OPA_40, 0);
+  } else {
+    lv_obj_add_flag(s_list_prev, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_list_pg_lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_list_next, LV_OBJ_FLAG_HIDDEN);
+  }
+
   if (n == 0) {
     lv_obj_t *empty = ui_create_cn_label(s_list, "暂时还没有收到留言～", th->text_muted, false);
     lv_obj_set_style_pad_top(empty, 72, 0);
@@ -346,14 +537,16 @@ void ui_interact_refresh(void) {
     return;
   }
 
-  if (n > BOX_INBOX_MAX) n = BOX_INBOX_MAX;
-  for (size_t i = 0; i < n; i++) {
+  size_t start_i = s_list_page * INTERACT_PER_PAGE;
+  size_t end_i = start_i + INTERACT_PER_PAGE;
+  if (end_i > n) end_i = n;
+  for (size_t i = start_i; i < end_i; i++) {
     box_message_t m;
     if (!box_inbox_get(i, &m)) continue;
 
     lv_obj_t *row = lv_obj_create(s_list);
     ui_style_card(row, th, 12);
-    lv_obj_set_size(row, 456, 56);
+    lv_obj_set_size(row, 456, 62);
     lv_obj_set_style_pad_hor(row, 12, 0);
     lv_obj_set_style_pad_ver(row, 6, 0);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
