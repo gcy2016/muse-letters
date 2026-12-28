@@ -57,6 +57,7 @@ if os.environ.get("VG_TOKEN"):
 else:
     TOKEN = open(os.environ.get("VG_TOKEN_FILE", "D:/miu/voice-gateway/token.txt")).read().strip()
 VOICE = os.environ.get("VG_VOICE", "zh-CN-XiaoxiaoNeural")
+TTS_PROXY = os.environ.get("VG_TTS_PROXY", "").strip() or None
 PORT = int(os.environ.get("VG_PORT", "5055"))
 BIND_HOST = os.environ.get("VG_HOST", "0.0.0.0")
 
@@ -1264,7 +1265,7 @@ _SPEECH_CONFIG_BODY = (
 
 class _EdgeHotWSPool:
     """Maintains pre-warmed, multi-turn reusable Edge TTS WebSocket sessions on _TTS_LOOP."""
-    MAX_IDLE = 3
+    MAX_IDLE = 2
     IDLE_TTL_S = 50.0
     MAX_AGE_S = 240.0
     MAX_TURNS = 36
@@ -1312,13 +1313,21 @@ class _EdgeHotWSPool:
             f"&Sec-MS-GEC={_EDGE_DRM.generate_sec_ms_gec()}"
             f"&Sec-MS-GEC-Version={_EDGE_GEC_VER}"
         )
-        ws = await sess.ws_connect(
-            url,
+        ws_kwargs = dict(
             compress=15,
             headers=_EDGE_DRM.headers_with_muid(_EDGE_WSS_HEADERS),
             ssl=_EDGE_SSL_CTX,
             heartbeat=20.0,
         )
+        if TTS_PROXY:
+            ws_kwargs["proxy"] = TTS_PROXY
+        try:
+            ws = await sess.ws_connect(url, **ws_kwargs)
+        except Exception:
+            if not TTS_PROXY:
+                raise
+            ws_kwargs.pop("proxy", None)
+            ws = await sess.ws_connect(url, **ws_kwargs)
         await ws.send_str(f"X-Timestamp:{_edge_date()}\r\n" + _SPEECH_CONFIG_BODY)
         now = time.monotonic()
         return {"ws": ws, "created": now, "last_used": now, "turns": 0, "last_ms": 999.0}
@@ -1604,17 +1613,17 @@ def ensure_tts_warm_async(warm_turn=False):
 
 def warmup_backends_async():
     """Startup background pre-warm for both Edge TTS hot WS sessions and DeepSeek TLS + prefix cache."""
-    print(f"edge_tts fast hot-ws pool: {_EDGE_FAST_OK}", flush=True)
+    print(f"edge_tts fast hot-ws pool: {_EDGE_FAST_OK} proxy={bool(TTS_PROXY)}", flush=True)
     ensure_tts_warm_async(warm_turn=False)
     threading.Thread(target=_prewarm_ds_conn, args=(True,), name="ds-tls-prewarm", daemon=True).start()
 
 def _make_edge_communicate(clean, voice):
     try:
         return edge_tts.Communicate(
-            clean, voice, connect_timeout=6, receive_timeout=12, max_retries=1, retry_delay=0.3
+            clean, voice, proxy=TTS_PROXY, connect_timeout=6, receive_timeout=12, max_retries=1, retry_delay=0.3
         )
     except TypeError:
-        return edge_tts.Communicate(clean, voice)
+        return edge_tts.Communicate(clean, voice, proxy=TTS_PROXY) if TTS_PROXY else edge_tts.Communicate(clean, voice)
 
 def _tts_subprocess_b64(clean):
     fd, mp3 = tempfile.mkstemp(suffix=".mp3")
@@ -2084,8 +2093,9 @@ class H(BaseHTTPRequestHandler):
                     if sent_text not in prewarmed_futs and len(prewarmed_futs) < 2:
                         prewarmed_futs[sent_text] = submit_tts(sent_text)
 
-                def _discard_prewarmed():
-                    _discard_first_prewarm()
+                def _discard_prewarmed(keep_first=False):
+                    if not keep_first:
+                        _discard_first_prewarm()
                     while prewarmed_futs:
                         _, f = prewarmed_futs.popitem()
                         f.cancel()
@@ -2096,7 +2106,9 @@ class H(BaseHTTPRequestHandler):
                     seq = seq_box[0]
                     seq_box[0] += 1
                     if seq == 0:
-                        _emit_streamed(sent_text, seq, sent_lane, reset)
+                        # Hand off seq=0 streaming to the HTTP consumer thread so
+                        # DeepSeek SSE reading and seq>=1 TTS run in parallel.
+                        out_q.put(("stream", seq, sent_text, sent_lane, reset))
                         return
                     fut = prewarmed_futs.pop(sent_text, None)
                     if fut is None:
@@ -2121,7 +2133,7 @@ class H(BaseHTTPRequestHandler):
                             for s in split_sentences(reply):
                                 _emit(s, lane, reset=(prior_emitted and first))
                                 first = False
-                    _discard_prewarmed()
+                    _discard_prewarmed(keep_first=(seq_box[0] > 0))
                     if not reply:
                         reply = "我没听清，再说一遍好吗？"
                     if seq_box[0] == 0:
@@ -2142,7 +2154,10 @@ class H(BaseHTTPRequestHandler):
             while True:
                 item = out_q.get()
                 kind = item[0]
-                if kind == "chunk":
+                if kind == "stream":
+                    _, seq, sent_text, sent_lane, reset = item
+                    _emit_streamed(sent_text, seq, sent_lane, reset)
+                elif kind == "chunk":
                     _, seq, sent_text, fut, sent_lane, reset = item
                     try:
                         audio_b64 = fut.result(timeout=30)
