@@ -608,7 +608,7 @@ static esp_err_t start_track_internal(const music_track_t *track,
   s_elapsed_sec = 0;
   s_paused = false;
   s_stop = false;
-  if (xTaskCreatePinnedToCore(player_task, "music", 16384, NULL, 4, NULL, 1) !=
+  if (xTaskCreatePinnedToCore(player_task, "music", 16384, NULL, 6, NULL, 1) !=
       pdPASS) {
     return ESP_ERR_NO_MEM;
   }
