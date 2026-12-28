@@ -66,6 +66,15 @@ static void status_task(void *arg) {
 
     voice_status_t vs;
     voice_app_get_status(&vs);
+    if (tick == 10 || tick % 60 == 0) {
+      audio_diag_t audio;
+      audio_hal_get_diag(&audio);
+      const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+      ESP_LOGI(TAG, "voice health: step=%s internal=%u largest=%u mic_ok=%lu mic_err=%lu",
+               vs.init_step, (unsigned)heap_caps_get_free_size(caps),
+               (unsigned)heap_caps_get_largest_free_block(caps),
+               (unsigned long)audio.mic_ok_cnt, (unsigned long)audio.mic_err_cnt);
+    }
     ESP_LOGI(TAG,
              "fw=%s ap=%s sta=%s cloud=%s voice=%s(w=%lu,t=%lu) ip=%s heap=%lu uptime=%lus",
              ota_running_version(), wifi_ap_up() ? "up" : "down",
@@ -188,8 +197,14 @@ void app_main(void) {
   gw_watch_start();
 
   // Voice pipeline failure (e.g. ES7210 mic detached on bench) must NOT disturb the UI.
-  if (voice_app_start() != ESP_OK) {
-    ESP_LOGE(TAG, "voice terminal failed to start; UI & base services still running");
+  log_mem("before_voice");
+  esp_err_t voice_err = voice_app_start();
+  if (voice_err != ESP_OK) {
+    voice_status_t vs;
+    voice_app_get_status(&vs);
+    ESP_LOGE(TAG, "voice start failed at %s: %s; largest internal block=%u",
+             vs.init_step, esp_err_to_name(voice_err),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   }
   log_mem("after_voice");
 

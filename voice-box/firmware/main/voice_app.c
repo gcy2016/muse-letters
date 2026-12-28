@@ -137,8 +137,10 @@ void voice_app_get_status(voice_status_t *out) {
 void voice_app_set_ui_cb(voice_ui_cb_t cb) { s_ui_cb = cb; }
 
 void voice_app_trigger_listen(void) {
-  if (!s_sr_ready || !s_voice_task_running) {
-    emit_ui(VOICE_UI_EVT_ERROR, VOICE_ERR_MIC_FAIL, 0, NULL);
+  if (!s_sr_ready || !s_voice_task_running || !s_feed_task_running) {
+    voice_err_t err = s_init_err == ESP_ERR_NO_MEM ? VOICE_ERR_NO_MEM :
+                      !audio_hal_mic_ready() ? VOICE_ERR_MIC_FAIL : VOICE_ERR_NOT_READY;
+    emit_ui(VOICE_UI_EVT_ERROR, err, 0, NULL);
     return;
   }
   if (s_mic_muted) {
@@ -332,6 +334,7 @@ static void feed_task(void *arg) {
   int32_t *raw_buf = malloc(total_samples * sizeof(int32_t));
   if (buf == NULL || raw_buf == NULL) {
     ESP_LOGE(TAG, "feed_task OOM");
+    s_state = VOICE_STATE_ERROR;
     free(buf);
     free(raw_buf);
     vTaskDelete(NULL);
@@ -672,6 +675,7 @@ static void voice_task(void *arg) {
   const int mn_chunk = s_multinet->get_samp_chunksize(s_mn_data);
   int16_t *mn_buf = malloc((size_t)mn_chunk * sizeof(int16_t));
   if (mn_buf == NULL) {
+    ESP_LOGE(TAG, "OOM allocating MultiNet input");
     free(rec_buf);
     s_state = VOICE_STATE_ERROR;
     vTaskDelete(NULL);

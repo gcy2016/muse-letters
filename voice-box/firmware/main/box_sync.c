@@ -17,6 +17,7 @@
 #include "cloud_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_sntp.h"
 #include "esp_spiffs.h"
@@ -46,7 +47,7 @@ static bool s_sntp_started;
 
 static box_weather_t s_weather;
 static box_daily_t s_daily;
-static box_message_t s_inbox[BOX_INBOX_MAX];
+static EXT_RAM_BSS_ATTR box_message_t s_inbox[BOX_INBOX_MAX];
 static size_t s_inbox_count;
 
 static box_sync_event_cb_t s_data_cb;

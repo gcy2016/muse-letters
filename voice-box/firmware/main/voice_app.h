@@ -29,6 +29,8 @@ typedef enum {
   VOICE_ERR_NO_HEAR,
   VOICE_ERR_TIMEOUT,
   VOICE_ERR_TTS_FAIL,
+  VOICE_ERR_NO_MEM,
+  VOICE_ERR_NOT_READY,
 } voice_err_t;
 
 typedef enum {

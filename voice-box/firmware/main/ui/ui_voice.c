@@ -30,6 +30,8 @@ static const char *voice_err_cn(voice_err_t err) {
     case VOICE_ERR_WIFI_OFF: return "Wi-Fi已断开，请检查网络";
     case VOICE_ERR_GW_OFFLINE: return "网关离线，请稍后重试";
     case VOICE_ERR_MIC_FAIL: return "麦克风异常，请检查硬件连接";
+    case VOICE_ERR_NO_MEM: return "内存不足，语音启动失败";
+    case VOICE_ERR_NOT_READY: return "语音服务尚未就绪";
     case VOICE_ERR_NO_HEAR: return "没听清，再说一遍吧";
     case VOICE_ERR_TIMEOUT: return "请求超时，请重试";
     case VOICE_ERR_TTS_FAIL: return "语音合成失败，请重试";
@@ -212,7 +214,7 @@ void ui_voice_handle_event(voice_ui_evt_t evt, voice_err_t err, int level, const
       lv_label_set_text(s_status_lbl, "出了点问题");
       lv_label_set_text(s_sub_lbl, voice_err_cn(err));
       lv_label_set_text(s_btn_action_lbl, "退出");
-      if (err != VOICE_ERR_MIC_FAIL) {
+      if (err != VOICE_ERR_MIC_FAIL && err != VOICE_ERR_NO_MEM) {
         lv_obj_clear_flag(s_btn_retry, LV_OBJ_FLAG_HIDDEN);
       }
       if (s_lulu) {

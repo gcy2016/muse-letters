@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "lvgl.h"
 #include "music_player.h"
 #include "screen.h"
@@ -638,7 +639,8 @@ static void lvgl_task(void *arg) {
 esp_err_t ui_manager_start(void) {
   if (s_lvgl_task) return ESP_OK;
 
-  s_evt_q = xQueueCreate(UI_EVT_QUEUE_LEN, sizeof(ui_evt_t));
+  s_evt_q = xQueueCreateWithCaps(UI_EVT_QUEUE_LEN, sizeof(ui_evt_t),
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_evt_q) return ESP_ERR_NO_MEM;
 
   voice_app_set_ui_cb(on_voice_ui);
@@ -648,7 +650,7 @@ esp_err_t ui_manager_start(void) {
 
   BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl_ui", 8192, NULL, 3, &s_lvgl_task, 0);
   if (ok != pdPASS) {
-    vQueueDelete(s_evt_q);
+    vQueueDeleteWithCaps(s_evt_q);
     s_evt_q = NULL;
     return ESP_ERR_NO_MEM;
   }

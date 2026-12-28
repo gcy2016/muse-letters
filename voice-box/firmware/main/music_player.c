@@ -15,6 +15,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -54,7 +55,7 @@ static volatile uint32_t s_downloaded = 0;
 static volatile uint32_t s_total_bytes = 0;
 static char s_last_err[128] = "";
 
-static music_track_t s_history[MUSIC_HISTORY_MAX];
+static EXT_RAM_BSS_ATTR music_track_t s_history[MUSIC_HISTORY_MAX];
 static int s_hist_count = 0;
 static int s_hist_idx = -1;
 
