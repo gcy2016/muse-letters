@@ -647,11 +647,17 @@ def _maybe_cant_do(text):
         return True
     return bool(_MAYBE_CANT_DO_RE.search(text))
 
-def _force_miu(history, user_text):
+def _relay_answer(history, user_text, lane="miu"):
+    if not (RELAY_ISSUE and GH_TOKEN):
+        return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
     reply = ask_miu(history, user_text)
     if reply:
-        return reply, "miu-forced"
-    return "我把这件事转给小miu了，他还没回我，你过一会儿再问我一次。", "miu-timeout"
+        return reply, lane
+    return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
+
+
+def _force_miu(history, user_text):
+    return _relay_answer(history, user_text, "miu-forced")
 
 
 # ---------------- voice timer: fully local, no LLM ----------------
@@ -792,8 +798,25 @@ def try_start_timer(user_text):
     _timer_log(f"{tid}: set {secs}s content={content!r}")
     return ack
 
+def local_clock_reply(user_text):
+    """Only direct clock questions. Preserve reminders, time zones and other requests."""
+    query = re.sub(r"[\s，。？！、,.!?]", "", user_text or "")
+    if not re.fullmatch(
+        r"(?:请问|告诉我|帮我看(?:一下|看)|你知道)?(?:现在|此刻)?"
+        r"(?:北京时间(?:是)?|是北京时间|是)?"
+        r"(?:几点(?:钟|几分)?|什么时间|多少点)(?:了)?(?:吗|呢|啊|呀)?", query
+    ):
+        return None
+    now = time.gmtime(time.time() + 8 * 3600)
+    minute = f"{now.tm_min:02d}分" if now.tm_min else "整"
+    return f"现在是北京时间{now.tm_hour}点{minute}。"
+
+
 def ask_smart(history, user_text):
     """主流做法：模型自己决定直答、联网搜、还是转交小miu（工具调用）。"""
+    clock = local_clock_reply(user_text)
+    if clock:
+        return clock, "clock"
     _timer_ack = try_start_timer(user_text)
     if _timer_ack is not None:
         return _timer_ack, "timer"
@@ -821,10 +844,7 @@ def ask_smart(history, user_text):
             except Exception:
                 args = {}
             if name == "ask_miu":
-                reply = ask_miu(history, args.get("request") or user_text)
-                if reply:
-                    return reply, "miu"
-                return "我把这件事转给小miu了，他还没回我，你过一会儿再问我一次。", "miu-timeout"
+                return _relay_answer(history, args.get("request") or user_text)
             elif name == "web_search":
                 lane = "web"
                 try:
@@ -1022,6 +1042,10 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
     """Streaming ask_smart: pipes DeepSeek SSE tokens into SentenceSplitter while
     strictly preserving tool_calls (web/miu) and CANT_DO_MARKERS -> miu-forced
     with three-tier lookahead refusal protection + speculative background TTS."""
+    clock = local_clock_reply(user_text)
+    if clock:
+        emit_sentence(clock, "clock")
+        return clock, "clock"
     msgs = [{"role": "system", "content": SYSTEM_SMART}]
     for h in history[-10:]:
         if h.get("role") in ("user", "assistant") and h.get("content"):
@@ -1127,12 +1151,7 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
             except Exception:
                 args = {}
             if name == "ask_miu":
-                reply = ask_miu(history, args.get("request") or user_text)
-                if reply:
-                    miu_lane = "miu"
-                else:
-                    reply = "我把这件事转给小miu了，他还没回我，你过一会儿再问我一次。"
-                    miu_lane = "miu-timeout"
+                reply, miu_lane = _relay_answer(history, args.get("request") or user_text)
                 for s in split_sentences(reply):
                     emit_sentence(s, miu_lane)
                 return reply, miu_lane
@@ -1888,11 +1907,7 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e:
                     print("smart exc:", repr(e), flush=True)
                     try:
-                        reply = ask_miu(hist, text)
-                        lane = "miu-exc"
-                        if not reply:
-                            reply = "我把这件事转给小miu了，他还没回我，你过一会儿再问我一次。"
-                            lane = "miu-timeout"
+                        reply, lane = _relay_answer(hist, text, "miu-exc")
                     except Exception as e2:
                         print("miu exc:", repr(e2), flush=True)
                         lane = "local-fallback"
@@ -2074,11 +2089,7 @@ class H(BaseHTTPRequestHandler):
                         print("smart stream exc:", repr(e), flush=True)
                         prior_emitted = seq_box[0] > 0
                         try:
-                            reply = ask_miu(hist, text)
-                            lane = "miu-exc"
-                            if not reply:
-                                reply = "我把这件事转给小miu了，他还没回我，你过一会儿再问我一次。"
-                                lane = "miu-timeout"
+                            reply, lane = _relay_answer(hist, text, "miu-exc")
                         except Exception as e2:
                             print("miu exc:", repr(e2), flush=True)
                             lane = "local-fallback"
@@ -2357,9 +2368,9 @@ class H(BaseHTTPRequestHandler):
             if not user_text:
                 self.send_json(200, {"user_text": "", "reply_text": "我没听清，再说一遍好吗？",
                                      "audio_b64": "", "tts_ok": False}); return
-            reply = ask_miu(history, user_text)
+            reply = local_clock_reply(user_text)
             if not reply:
-                reply = "我把问题转给小miu了，他还没回我，你过一会儿再问我一次。"
+                reply, _ = _relay_answer(history, user_text)
             audio_b64 = tts(reply)
             print(f"turn ok {time.time()-t0:.1f}s user={user_text[:40]!r} reply={reply[:40]!r}", flush=True)
             self.send_json(200, {"user_text": user_text, "reply_text": reply,

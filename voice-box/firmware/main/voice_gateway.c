@@ -340,6 +340,8 @@ typedef struct {
   bool saw_final;
   bool online_used;
   uint32_t partial_count;
+  uint32_t heartbeats;
+  bool saw_endpoint;
   char *final_text;
 } stt_ndjson_ctx_t;
 
@@ -423,7 +425,13 @@ static void stt_ndjson_handle_line(stt_ndjson_ctx_t *nd, char *raw_line) {
   }
 
   const char *type = jtype->valuestring;
-  if (strcmp(type, "partial") == 0) {
+  // Only final.user_text is a transcript. Local VAD owns the upload EOF:
+  // older servers can still send endpoint hints while the user is talking.
+  if (strcmp(type, "ping") == 0) {
+    nd->heartbeats++;
+  } else if (strcmp(type, "endpoint") == 0) {
+    nd->saw_endpoint = true;
+  } else if (strcmp(type, "partial") == 0) {
     nd->partial_count++;
   } else if (strcmp(type, "final") == 0) {
     const cJSON *ut = cJSON_GetObjectItemCaseSensitive(root, "user_text");
@@ -558,6 +566,23 @@ static volatile bool s_stt_worker_ready;
 static uint32_t s_stt_next_id;
 static stt_stream_session_t s_stt_sess;
 
+// The LAN gateway responds before upload EOF, padding each line to 1024
+// bytes. Drain one frame per 100 ms PCM chunk to keep its send window open.
+// IDF 5.3 returns -ESP_ERR_HTTP_EAGAIN for a read with no bytes available.
+static bool stt_poll_response(esp_http_client_handle_t client,
+                              stt_ndjson_ctx_t *nd) {
+  esp_http_client_set_timeout_ms(client, 10);
+  int n = esp_http_client_read(client, s_stt_rx_buf, STT_STREAM_RX_BUF_BYTES);
+  esp_http_client_set_timeout_ms(client, STT_STREAM_HTTP_TIMEOUT_MS);
+  if (n == -ESP_ERR_HTTP_EAGAIN) return true;
+  if (n <= 0) {
+    ESP_LOGW(TAG, "stream /stt poll ended before upload EOF (%d)", n);
+    return false;
+  }
+  stt_ndjson_feed(nd, s_stt_rx_buf, (size_t)n);
+  return !nd->bad_format && !nd->server_err_frame && !nd->saw_final;
+}
+
 static void stt_stream_task(void *arg) {
   (void)arg;
   for (;;) {
@@ -609,6 +634,7 @@ static void stt_stream_task(void *arg) {
                    esp_err_to_name(open_err));
         } else {
           size_t sent_samples = 0;
+          bool headers_ready = false;
           for (;;) {
             xSemaphoreTake(s_stt_mutex, portMAX_DELAY);
             aborted = s_stt_sess.abort_requested || s_ask_abort ||
@@ -646,6 +672,25 @@ static void stt_stream_task(void *arg) {
               sent_samples += take;
               bytes_sent += pcm_bytes;
               chunks_sent++;
+              if (!fin && chunks_sent == 1) {
+                // A buffering proxy may not reply until EOF. In that case
+                // finish sending normally and fetch the headers below.
+                esp_http_client_set_timeout_ms(client, 150);
+                int64_t ret = esp_http_client_fetch_headers(client);
+                esp_http_client_set_timeout_ms(client, STT_STREAM_HTTP_TIMEOUT_MS);
+                if (ret >= 0) {
+                  headers_ready = true;
+                  http_status = esp_http_client_get_status_code(client);
+                  if (http_status != 200 || nd.bad_format) break;
+                } else if (ret != -ESP_ERR_HTTP_EAGAIN) {
+                  read_err = true;
+                  break;
+                }
+              }
+              if (!fin && headers_ready && !stt_poll_response(client, &nd)) {
+                read_err = true;
+                break;
+              }
               continue;
             }
 
@@ -656,12 +701,13 @@ static void stt_stream_task(void *arg) {
             xSemaphoreTake(s_stt_wake_sem, pdMS_TO_TICKS(100));
           }
 
-          if (!aborted && !write_err && sent_samples > 0) {
+          if (!aborted && !write_err && !read_err && sent_samples > 0 &&
+              (!headers_ready || (http_status == 200 && !nd.bad_format))) {
             if (esp_http_client_write(client, "0\r\n\r\n", 5) != 5) {
               ESP_LOGW(TAG, "stream /stt EOF chunk write failed");
               write_err = true;
             } else {
-              int64_t hdr_ret = esp_http_client_fetch_headers(client);
+              int64_t hdr_ret = headers_ready ? 0 : esp_http_client_fetch_headers(client);
               http_status = esp_http_client_get_status_code(client);
               if (hdr_ret < 0) {
                 ESP_LOGW(TAG, "stream /stt fetch_headers failed (%lld)",
@@ -730,6 +776,11 @@ static void stt_stream_task(void *arg) {
     }
     xSemaphoreGive(s_stt_mutex);
 
+    if (!aborted) {
+      ESP_LOGI(TAG, "STT frames: status=%d ping=%u partial=%u endpoint=%d final=%d",
+               http_status, (unsigned)nd.heartbeats, (unsigned)nd.partial_count,
+               nd.saw_endpoint, nd.saw_final);
+    }
     stt_ndjson_cleanup(&nd);
     xSemaphoreGive(s_stt_done_sem);
   }
