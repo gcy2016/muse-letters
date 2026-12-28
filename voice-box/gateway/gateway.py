@@ -763,16 +763,36 @@ def _encode_media_url(url):
 
 def _box_play(url, title="", artist="", dur=0):
     safe_url = _encode_media_url(url)
-    params = [("url", safe_url)]
-    if title:
-        params.append(("title", str(title)))
-    if artist:
-        params.append(("artist", str(artist)))
-    if dur and int(dur) > 0:
-        params.append(("dur", str(int(dur))))
-    qs = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    clean_title = str(title or "").strip()
+    clean_artist = str(artist or "").strip()
+    if clean_artist and clean_title.startswith(clean_artist + " - "):
+        clean_title = clean_title[len(clean_artist) + 3:].strip()
+    elif " - " in clean_title and not clean_artist:
+        head, _, tail = clean_title.partition(" - ")
+        if head.strip() and tail.strip():
+            clean_artist, clean_title = head.strip(), tail.strip()
+
+    # Keep total request URI well under ESP32 CONFIG_HTTPD_MAX_URI_LEN (256 B)
+    def _build_qs(t_str, a_str):
+        p = [("url", safe_url)]
+        if t_str:
+            p.append(("title", t_str))
+        if a_str:
+            p.append(("artist", a_str))
+        if dur and int(dur) > 0:
+            p.append(("dur", str(int(dur))))
+        return urllib.parse.urlencode(p, quote_via=urllib.parse.quote)
+
+    qs = _build_qs(clean_title, clean_artist)
+    while len("/play?" + qs) > 245 and (clean_title or clean_artist):
+        if len(clean_title) >= len(clean_artist) and clean_title:
+            clean_title = clean_title[:-1]
+        elif clean_artist:
+            clean_artist = clean_artist[:-1]
+        qs = _build_qs(clean_title, clean_artist)
+
     ip = _last_box_ip[0] or "192.168.31.45"
-    bases = [f"http://{ip}", f"https://{ip}"]
+    bases = [f"https://{ip}", f"http://{ip}"]
     if BOX_HTTPS and BOX_HTTPS not in bases:
         bases.append(BOX_HTTPS)
     ctx = ssl.create_default_context()
@@ -918,17 +938,36 @@ def _fetch_song_url(title, artist):
         raise RuntimeError(out.get("error") or "fetch failed")
     return out.get("play_url") or out.get("url"), out.get("title") or title, out.get("duration") or 0
 
+_song_proxy_lock = threading.Lock()
+_song_proxy_map = {}
+_song_proxy_order = []
+_song_proxy_seq = [0]
+
+def _register_song_proxy(upstream_url):
+    """Map a long upstream song URL to a short LAN proxy URL (<= 45 chars)."""
+    encoded = _encode_media_url(upstream_url)
+    with _song_proxy_lock:
+        _song_proxy_seq[0] += 1
+        sid = f"s{_song_proxy_seq[0]}.mp3"
+        _song_proxy_map[sid] = encoded
+        _song_proxy_order.append(sid)
+        while len(_song_proxy_order) > 30:
+            old = _song_proxy_order.pop(0)
+            _song_proxy_map.pop(old, None)
+    return f"{GW_LAN_BASE}/song-audio/{sid}"
+
 def _song_worker(title, artist):
     try:
         url, real_title, dur = _fetch_song_url(title, artist)
         if not url:
             _timer_log(f"song fetch returned empty url: {title}")
             return
+        play_url = _register_song_proxy(url)
         # Box returns HTTP 400 "voice busy" while still speaking the TTS ack;
         # retry briefly so playback starts smoothly right after the ack finishes.
         for attempt in range(15):
-            if _box_play(url, title=real_title or title, artist=artist, dur=dur):
-                _timer_log(f"song playing (attempt {attempt + 1}): {real_title} by {artist}")
+            if _box_play(play_url, title=real_title or title, artist=artist, dur=dur):
+                _timer_log(f"song playing (attempt {attempt + 1}): {real_title} by {artist} via {play_url}")
                 return
             time.sleep(1.0)
         _timer_log(f"song push failed after retries: {title}")
@@ -2037,6 +2076,43 @@ class H(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "online_stt": ONLINE_REC is not None})
         elif parsed.path == "/playlist":
             self.send_json(200, {"ok": True, "songs": PRESET_PLAYLIST})
+        elif parsed.path.startswith("/song-audio/"):
+            sid = os.path.basename(parsed.path)
+            with _song_proxy_lock:
+                upstream = _song_proxy_map.get(sid)
+            if not upstream:
+                self.send_json(404, {"error": "song not found"})
+                return
+            hdrs = {}
+            rng = self.headers.get("Range")
+            if rng:
+                hdrs["Range"] = rng
+            try:
+                req = urllib.request.Request(upstream, headers=hdrs)
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    self.send_response(r.status)
+                    self.send_header("Content-Type", r.headers.get("Content-Type") or "audio/mpeg")
+                    cl = r.headers.get("Content-Length")
+                    if cl:
+                        self.send_header("Content-Length", cl)
+                    cr = r.headers.get("Content-Range")
+                    if cr:
+                        self.send_header("Content-Range", cr)
+                    self.end_headers()
+                    while True:
+                        chunk = r.read(32768)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as e:
+                _timer_log(f"song-audio proxy err {sid}: {e!r}")
+                try:
+                    self.send_json(502, {"error": str(e)[:120]})
+                except Exception:
+                    pass
         elif parsed.path.startswith("/timer-audio/"):
             name = os.path.basename(parsed.path)
             try:
