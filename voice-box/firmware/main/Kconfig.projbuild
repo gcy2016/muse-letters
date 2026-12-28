@@ -294,8 +294,8 @@ menu "Voice terminal (headless)"
 
         config VOICE_VAD_SILENCE_MS
             int "Silence duration after speech to finish recording (ms)"
-            range 400 3000
-            default 1200
+            range 150 3000
+            default 250
 
         config VOICE_LISTEN_NO_SPEECH_MS
             int "Timeout if no speech starts after wake (ms)"

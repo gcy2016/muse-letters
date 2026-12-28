@@ -79,9 +79,9 @@ esp_err_t box_prefs_init(void) {
     }
     nvs_close(h);
   }
-  ESP_LOGI(TAG, "prefs loaded: vol=%u br=%u bt_tx=%d night_mode=%u (%02u:%02u-%02u:%02u) city=%s",
-           s_prefs.volume_pct, s_prefs.brightness_pct, (int)s_prefs.bt_tx_en,
-           s_prefs.night_mode,
+  ESP_LOGI(TAG, "prefs loaded: vol=%u br=%u mic_muted=%d bt_tx=%d night_mode=%u (%02u:%02u-%02u:%02u) city=%s",
+           s_prefs.volume_pct, s_prefs.brightness_pct, (int)s_prefs.mic_muted,
+           (int)s_prefs.bt_tx_en, s_prefs.night_mode,
            s_prefs.night_start_min / 60, s_prefs.night_start_min % 60,
            s_prefs.night_end_min / 60, s_prefs.night_end_min % 60,
            s_prefs.weather_city);

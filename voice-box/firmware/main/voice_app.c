@@ -155,9 +155,7 @@ void voice_app_stop_turn(void) {
   voice_gateway_abort_ask();
   mp3_player_request_stop();
   voice_gateway_stt_stream_abort();
-  if (s_audio_queue != NULL) {
-    voice_gateway_clear_audio_queue(s_audio_queue, NULL);
-  }
+  // The player discards stopped audio. Draining here could steal its EOF.
 }
 
 void voice_app_set_mic_muted(bool muted) {
@@ -221,7 +219,10 @@ static esp_err_t init_sr_pipeline(void) {
   s_init_step = "mn_cmd";
   esp_mn_commands_alloc(s_multinet, s_mn_data);
   esp_mn_commands_clear();
-  esp_mn_commands_add(WAKE_CMD_ID, CONFIG_VOICE_WAKE_PINYIN);
+  if (esp_mn_commands_add(WAKE_CMD_ID, CONFIG_VOICE_WAKE_PINYIN) != ESP_OK) {
+    ESP_LOGE(TAG, "wake phrase rejected");
+    return ESP_FAIL;
+  }
 #if CONFIG_VOICE_WOL_ENABLE
   if (CONFIG_VOICE_WOL_PINYIN[0] != '\0') {
     esp_mn_commands_add(WOL_CMD_ID, CONFIG_VOICE_WOL_PINYIN);
@@ -253,7 +254,7 @@ static esp_err_t init_sr_pipeline(void) {
   afe_cfg->vad_init = true;
   afe_cfg->vad_mode = VAD_MODE_3;
   afe_cfg->vad_min_speech_ms = 128;
-  afe_cfg->vad_min_noise_ms = 800;
+  afe_cfg->vad_min_noise_ms = 250;
   afe_cfg->wakenet_init = false;
   afe_cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
   afe_cfg->afe_perferred_core = 1;
@@ -450,7 +451,8 @@ static void voice_play_task(void *arg) {
     }
 
     if (item.mp3_data != NULL && item.mp3_len > 0) {
-      bool entering_speaking = (item.seq == 0 || !in_turn_speaking);
+      // Every part of the first sentence has seq 0, only part 0 carries text.
+      bool entering_speaking = !in_turn_speaking;
       if (pending_len && item.seq != cur_seq) {  // new sentence: flush first
         if (!s_stop_req && mp3_player_play_buffer(pending, pending_len) == ESP_OK)
           turn_played_ok++;
@@ -577,15 +579,10 @@ static bool handle_voice_turn(const int16_t *pcm, size_t sample_count) {
       .seq = -1,
       .is_eof = true,
   };
-  (void)xQueueSend(s_audio_queue, &eof_chunk, pdMS_TO_TICKS(500));
-  bool play_done = false;
-  while (!play_done) {
-    if (xSemaphoreTake(s_play_done_sem, pdMS_TO_TICKS(100)) == pdTRUE) {
-      play_done = true;
-    } else if (s_stop_req && uxQueueMessagesWaiting(s_audio_queue) == 0) {
-      (void)xQueueSend(s_audio_queue, &eof_chunk, pdMS_TO_TICKS(50));
-    }
-  }
+  // A full queue is normal while the player is decoding. Deliver EOF once,
+  // even on stop, before waiting for the player to acknowledge this turn.
+  xQueueSend(s_audio_queue, &eof_chunk, portMAX_DELAY);
+  xSemaphoreTake(s_play_done_sem, portMAX_DELAY);
   voice_gateway_clear_audio_queue(s_audio_queue, NULL);
 
   if (s_stop_req || err == ESP_ERR_INVALID_STATE) {
@@ -692,6 +689,8 @@ static void voice_task(void *arg) {
   int64_t last_level_ms = 0;
   int level_window_max = 0;
   int last_followup_sec = 0;
+  int wake_frames = 0, wake_peak = 0, wake_speech = 0;
+  ESP_LOGI(TAG, "wake monitor muted=%d", (int)s_mic_muted);
 
   s_feed_paused = s_mic_muted;
   s_state = VOICE_STATE_IDLE;
@@ -803,9 +802,21 @@ static void voice_task(void *arg) {
         off += copy;
 
         if (mn_fill == mn_chunk) {
+          for (int i = 0; i < mn_chunk; ++i) {
+            int a = abs((int)mn_buf[i]);
+            if (a > wake_peak) wake_peak = a;
+          }
+          wake_frames++;
+          wake_speech += res->vad_state == VAD_SPEECH;
           esp_mn_state_t mn_st = s_multinet->detect(s_mn_data, mn_buf);
           mn_fill = 0;
 
+          if (mn_st != ESP_MN_STATE_DETECTING) {
+            if (wake_speech > 0 || mn_st == ESP_MN_STATE_DETECTED) {
+              ESP_LOGI(TAG, "wake frames=%d speech=%d peak=%d", wake_frames, wake_speech, wake_peak);
+            }
+            wake_frames = wake_peak = wake_speech = 0;
+          }
           if (mn_st == ESP_MN_STATE_DETECTED) {
             esp_mn_results_t *r = s_multinet->get_results(s_mn_data);
             int cmd_id = (r && r->num > 0) ? r->command_id[0] : -1;
@@ -931,7 +942,7 @@ static void voice_task(void *arg) {
       // Track peak level across ~100ms window and emit waveform updates.
       int lvl = compute_audio_level(res->data, n_samples);
       if (lvl > level_window_max) level_window_max = lvl;
-      if ((!followup_round || heard_speech || speech_accum_ms > 0) &&
+      if ((!followup_round || heard_speech) &&
           (t - last_level_ms) >= UI_LEVEL_EMIT_INTERVAL_MS) {
         emit_ui(VOICE_UI_EVT_LISTENING, VOICE_ERR_NONE, level_window_max, NULL);
         level_window_max = 0;
@@ -1010,6 +1021,7 @@ static void voice_task(void *arg) {
           int total_sec = (CONFIG_VOICE_FOLLOWUP_WINDOW_MS + 999) / 1000;
           if (total_sec < 1) total_sec = 1;
           last_followup_sec = total_sec;
+          ESP_LOGI(TAG, "followup open %ds", total_sec);
           emit_ui(VOICE_UI_EVT_FOLLOWUP, VOICE_ERR_NONE, total_sec, NULL);
           voice_gateway_stt_stream_begin(rec_buf, max_rec_samples,
                                          AUDIO_MIC_SAMPLE_RATE);

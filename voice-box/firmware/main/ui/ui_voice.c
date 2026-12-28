@@ -39,6 +39,13 @@ static const char *voice_err_cn(voice_err_t err) {
   }
 }
 
+static void set_sub_text(const char *txt) {
+  const char *s = (txt && txt[0]) ? txt : "";
+  // Auto-switch to 16px when a sentence exceeds ~26 Chinese chars so 3 lines fit without clipping.
+  lv_obj_set_style_text_font(s_sub_lbl, (strlen(s) > 78) ? &font_cn_16 : &font_cn_20, 0);
+  lv_label_set_text(s_sub_lbl, s);
+}
+
 static void action_btn_cb(lv_event_t *e) {
   (void)e;
   ui_manager_note_touch();
@@ -80,22 +87,23 @@ lv_obj_t *ui_voice_create(void) {
     lv_obj_set_pos(ui_lulu_obj(s_lulu), 150, 34);
   }
 
-  // Bottom full-width subtitle card (10,212) 460x98
+  // Bottom full-width subtitle card (10,210) 460x102
   s_card = lv_obj_create(s_scr);
   ui_style_card(s_card, th, 16);
-  lv_obj_set_size(s_card, 460, 98);
-  lv_obj_set_pos(s_card, 10, 212);
-  lv_obj_set_style_pad_all(s_card, 10, 0);
+  lv_obj_set_size(s_card, 460, 102);
+  lv_obj_set_pos(s_card, 10, 210);
+  lv_obj_set_style_pad_hor(s_card, 10, 0);
+  lv_obj_set_style_pad_ver(s_card, 8, 0);
 
   s_stt_lbl = ui_create_cn_label(s_card, "", th->text_muted, false);
-  lv_obj_set_width(s_stt_lbl, 348);
+  lv_obj_set_size(s_stt_lbl, 348, 22);
   lv_label_set_long_mode(s_stt_lbl, LV_LABEL_LONG_DOT);
   lv_obj_set_pos(s_stt_lbl, 2, 0);
 
   s_sub_lbl = ui_create_cn_label(s_card, "", th->text, true);
   lv_obj_set_width(s_sub_lbl, 348);
   lv_label_set_long_mode(s_sub_lbl, LV_LABEL_LONG_WRAP);
-  lv_obj_set_pos(s_sub_lbl, 2, 22);
+  lv_obj_set_pos(s_sub_lbl, 2, 20);
 
   s_countdown_bar = lv_bar_create(s_card);
   lv_obj_set_size(s_countdown_bar, 342, 6);
@@ -163,14 +171,14 @@ void ui_voice_handle_event(voice_ui_evt_t evt, voice_err_t err, int level, const
     case VOICE_UI_EVT_WAKE:
       lv_label_set_text(s_status_lbl, "我在～");
       lv_label_set_text(s_stt_lbl, "");
-      lv_label_set_text(s_sub_lbl, "我在听，请说吧");
+      set_sub_text("我在听，请说吧");
       lv_label_set_text(s_btn_action_lbl, "停止");
       if (s_lulu) ui_lulu_set_mood(s_lulu, LULU_MOOD_SMILE, 0);
       break;
 
     case VOICE_UI_EVT_LISTENING:
       lv_label_set_text(s_status_lbl, "正在听");
-      lv_label_set_text(s_sub_lbl, (text && text[0]) ? text : "请继续说…");
+      set_sub_text((text && text[0]) ? text : "请继续说…");
       lv_label_set_text(s_btn_action_lbl, "停止");
       if (s_lulu) {
         ui_lulu_set_mood(s_lulu, LULU_MOOD_LISTEN, 0);
@@ -185,21 +193,20 @@ void ui_voice_handle_event(voice_ui_evt_t evt, voice_err_t err, int level, const
         snprintf(stt, sizeof(stt), "你：%s", text);
         lv_label_set_text(s_stt_lbl, stt);
       }
-      lv_label_set_text(s_sub_lbl, "正在整理回答…");
+      set_sub_text("正在整理回答…");
       lv_label_set_text(s_btn_action_lbl, "停止");
       if (s_lulu) ui_lulu_set_mood(s_lulu, LULU_MOOD_THINK, 0);
       break;
 
     case VOICE_UI_EVT_SPEAKING:
       lv_label_set_text(s_status_lbl, "小噜说");
-      lv_label_set_text(s_sub_lbl, (text && text[0]) ? text : "正在回复…");
+      set_sub_text((text && text[0]) ? text : "正在回复…");
       lv_label_set_text(s_btn_action_lbl, "停止");
       if (s_lulu) ui_lulu_set_mood(s_lulu, LULU_MOOD_SPEAK, 0);
       break;
 
     case VOICE_UI_EVT_FOLLOWUP:
-      lv_label_set_text(s_status_lbl, "说完了");
-      lv_label_set_text(s_sub_lbl, "还要继续聊吗？");
+      lv_label_set_text(s_status_lbl, "请继续说");
       lv_label_set_text(s_btn_action_lbl, "退出");
       lv_bar_set_value(s_countdown_bar, level < 0 ? 0 : (level > 5 ? 5 : level), LV_ANIM_OFF);
       lv_obj_clear_flag(s_countdown_bar, LV_OBJ_FLAG_HIDDEN);
@@ -212,7 +219,7 @@ void ui_voice_handle_event(voice_ui_evt_t evt, voice_err_t err, int level, const
       lv_obj_set_style_text_color(s_status_lbl, th->danger, 0);
       lv_obj_set_style_text_color(s_sub_lbl, th->danger, 0);
       lv_label_set_text(s_status_lbl, "出了点问题");
-      lv_label_set_text(s_sub_lbl, voice_err_cn(err));
+      set_sub_text(voice_err_cn(err));
       lv_label_set_text(s_btn_action_lbl, "退出");
       if (err != VOICE_ERR_MIC_FAIL && err != VOICE_ERR_NO_MEM) {
         lv_obj_clear_flag(s_btn_retry, LV_OBJ_FLAG_HIDDEN);

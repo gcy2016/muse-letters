@@ -18,21 +18,30 @@ import sherpa_onnx
 try:
     import aiohttp
     import edge_tts
+    import edge_tts.communicate as _edge_comm
     from edge_tts.constants import WSS_URL as _EDGE_WSS_URL, WSS_HEADERS as _EDGE_WSS_HEADERS, SEC_MS_GEC_VERSION as _EDGE_GEC_VER
     from edge_tts.drm import DRM as _EDGE_DRM
-    from edge_tts.communicate import (
-        _SSL_CTX as _EDGE_SSL_CTX,
-        connect_id as _edge_cid,
-        date_to_string as _edge_date,
-        ssml_headers_plus_data as _edge_ssml_frame,
-        mkssml as _edge_mkssml,
-        get_headers_and_data as _edge_parse_hdr,
-        escape as _edge_escape,
-        remove_incompatible_characters as _edge_clean_chars,
+    _EDGE_SSL_CTX = (
+        getattr(_edge_comm, "_SSL_CTX", None)
+        or getattr(_edge_comm, "SSL_CTX", None)
+        or ssl.create_default_context()
     )
-    from edge_tts.data_classes import TTSConfig as _EdgeTTSConfig
+    _edge_cid = _edge_comm.connect_id
+    _edge_date = _edge_comm.date_to_string
+    _edge_ssml_frame = _edge_comm.ssml_headers_plus_data
+    _edge_mkssml = _edge_comm.mkssml
+    _edge_parse_hdr = _edge_comm.get_headers_and_data
+    _edge_escape = _edge_comm.escape
+    _edge_clean_chars = _edge_comm.remove_incompatible_characters
+    _EdgeTTSConfig = getattr(_edge_comm, "TTSConfig", None)
+    if _EdgeTTSConfig is None:
+        try:
+            from edge_tts.config import TTSConfig as _EdgeTTSConfig
+        except ImportError:
+            from edge_tts.data_classes import TTSConfig as _EdgeTTSConfig
     _EDGE_FAST_OK = True
-except Exception:
+except Exception as _edge_imp_err:
+    print("edge_tts fast-pool import disabled:", repr(_edge_imp_err), flush=True)
     aiohttp = None
     _EDGE_FAST_OK = False
     try:
@@ -1282,7 +1291,7 @@ class _EdgeHotWSPool:
                 ttl_dns_cache=600,
                 enable_cleanup_closed=True,
             )
-            timeout = aiohttp.ClientTimeout(total=None, connect=8, sock_connect=8, sock_read=15)
+            timeout = aiohttp.ClientTimeout(total=None, connect=6, sock_connect=6, sock_read=10)
             self._session = aiohttp.ClientSession(connector=connector, trust_env=True, timeout=timeout)
         return self._session
 
@@ -1438,7 +1447,7 @@ class _EdgeHotWSPool:
                 off += _EDGE_AUDIO_PIECE
 
         while True:
-            received = await asyncio.wait_for(ws.receive(), timeout=12.0)
+            received = await asyncio.wait_for(ws.receive(), timeout=8.0)
             if received.type == aiohttp.WSMsgType.TEXT:
                 enc = received.data.encode("utf-8")
                 sep = enc.find(b"\r\n\r\n")
@@ -1595,18 +1604,31 @@ def ensure_tts_warm_async(warm_turn=False):
 
 def warmup_backends_async():
     """Startup background pre-warm for both Edge TTS hot WS sessions and DeepSeek TLS + prefix cache."""
+    print(f"edge_tts fast hot-ws pool: {_EDGE_FAST_OK}", flush=True)
     ensure_tts_warm_async(warm_turn=False)
     threading.Thread(target=_prewarm_ds_conn, args=(True,), name="ds-tls-prewarm", daemon=True).start()
+
+def _make_edge_communicate(clean, voice):
+    try:
+        return edge_tts.Communicate(
+            clean, voice, connect_timeout=6, receive_timeout=12, max_retries=1, retry_delay=0.3
+        )
+    except TypeError:
+        return edge_tts.Communicate(clean, voice)
 
 def _tts_subprocess_b64(clean):
     fd, mp3 = tempfile.mkstemp(suffix=".mp3")
     os.close(fd)
     try:
-        env = dict(os.environ)
-        env["PYTHONPATH"] = "D:/miu/voice-gateway/pylibs"
-        p = subprocess.run([sys.executable, "-m", "edge_tts", "--voice", VOICE,
-                            "--text", clean, "--write-media", mp3],
-                           capture_output=True, timeout=25, env=env)
+        # Windows embeddable python (python311._pth) ignores PYTHONPATH, so inject pylibs via -c.
+        py_code = (
+            "import sys, runpy; "
+            "sys.path.insert(0, 'D:/miu/voice-gateway/pylibs'); "
+            "sys.argv = ['edge_tts', '--voice', sys.argv[1], '--text', sys.argv[2], '--write-media', sys.argv[3]]; "
+            "runpy.run_module('edge_tts', run_name='__main__')"
+        )
+        p = subprocess.run([sys.executable, "-c", py_code, VOICE, clean, mp3],
+                           capture_output=True, timeout=18)
         if p.returncode != 0 or os.path.getsize(mp3) == 0:
             print("TTS fail:", p.stderr.decode(errors="replace")[-300:], flush=True)
             return ""
@@ -1635,13 +1657,13 @@ def tts(text):
                         except Exception as pool_e:
                             print("hot-ws TTS retry via Communicate:", repr(pool_e), flush=True)
                     buf = bytearray()
-                    comm = edge_tts.Communicate(clean, VOICE)
+                    comm = _make_edge_communicate(clean, VOICE)
                     async for ch in comm.stream():
                         if ch.get("type") == "audio" and ch.get("data"):
                             buf.extend(ch["data"])
                     return bytes(buf)
             fut = asyncio.run_coroutine_threadsafe(_synth(), loop)
-            mp3_bytes = fut.result(timeout=25)
+            mp3_bytes = fut.result(timeout=20)
             if mp3_bytes:
                 return base64.b64encode(mp3_bytes).decode()
         except Exception as e:
@@ -1676,7 +1698,7 @@ def tts_stream(text, on_audio, first_block_bytes=None):
                         for off in range(0, len(data), _EDGE_AUDIO_PIECE):
                             on_audio(bytes(data[off:off + _EDGE_AUDIO_PIECE]))
                         sent += len(data)
-                    comm = edge_tts.Communicate(clean, VOICE)
+                    comm = _make_edge_communicate(clean, VOICE)
                     async for ch in comm.stream():
                         if ch.get("type") == "audio" and ch.get("data"):
                             data = ch["data"]
@@ -1691,7 +1713,7 @@ def tts_stream(text, on_audio, first_block_bytes=None):
                         _push(bytes(pending))
                     return sent
             fut = asyncio.run_coroutine_threadsafe(_synth(), loop)
-            return fut.result(timeout=30)
+            return fut.result(timeout=22)
         except Exception as e:
             print("inproc TTS stream fallback:", repr(e), flush=True)
     b64 = _tts_subprocess_b64(clean)
