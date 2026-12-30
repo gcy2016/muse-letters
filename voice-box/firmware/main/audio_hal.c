@@ -40,6 +40,7 @@ static volatile bool s_prompt_tone_en = true;
 static volatile bool s_msg_tone_en = true;
 static volatile bool s_bt_tx_en = true;
 static bool s_bt_tx_gpio_ready = false;
+static volatile bool s_bt_pair_pulsing = false;
 #if CONFIG_VOICE_MIC_ES7210
 static bool s_es7210_ready = false;
 static SemaphoreHandle_t s_es7210_mutex;
@@ -432,7 +433,7 @@ void audio_hal_set_bt_tx_en(bool en) {
   if (!s_bt_tx_gpio_ready) {
     init_bt_tx_gpio();
   }
-  if (s_bt_tx_gpio_ready) {
+  if (s_bt_tx_gpio_ready && !s_bt_pair_pulsing) {
     gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, en ? 1 : 0);
     ESP_LOGI(TAG, "BT TX enable (GPIO%d) -> %s",
              CONFIG_VOICE_BT_TX_EN_GPIO, en ? "ON (wireless)" : "OFF (wired)");
@@ -441,6 +442,49 @@ void audio_hal_set_bt_tx_en(bool en) {
 }
 
 bool audio_hal_get_bt_tx_en(void) { return s_bt_tx_en; }
+
+#if CONFIG_VOICE_BT_TX_EN_GPIO >= 0
+static void bt_pair_pulse_task(void *arg) {
+  bool was_off = (arg != NULL);
+  if (was_off) {
+    gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+  // Double short LOW pulse (~120 ms each, 120 ms HIGH gap) — cleanly distinct
+  // from sustained LOW (>600 ms) used for wired AUX mode.
+  gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, 0);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, 1);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, 0);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, s_bt_tx_en ? 1 : 0);
+  s_bt_pair_pulsing = false;
+  ESP_LOGI(TAG, "BT TX speaker re-pair pulse sent on GPIO%d", CONFIG_VOICE_BT_TX_EN_GPIO);
+  vTaskDelete(NULL);
+}
+#endif
+
+void audio_hal_trigger_bt_pair(void) {
+#if CONFIG_VOICE_BT_TX_EN_GPIO >= 0
+  if (!s_bt_tx_gpio_ready) {
+    init_bt_tx_gpio();
+  }
+  if (!s_bt_tx_gpio_ready || s_bt_pair_pulsing) {
+    return;
+  }
+  bool was_off = !s_bt_tx_en;
+  s_bt_tx_en = true;
+  s_bt_pair_pulsing = true;
+  BaseType_t ok = xTaskCreate(bt_pair_pulse_task, "bt_pair", 2048,
+                              was_off ? (void *)1 : NULL, 5, NULL);
+  if (ok != pdPASS) {
+    s_bt_pair_pulsing = false;
+    gpio_set_level(CONFIG_VOICE_BT_TX_EN_GPIO, 1);
+    ESP_LOGW(TAG, "Failed to spawn bt_pair_pulse_task");
+  }
+#endif
+}
 
 esp_err_t audio_hal_mic_read_ex(int16_t *dst, int32_t *raw_dst,
                                 size_t max_samples, size_t *out_samples,

@@ -420,6 +420,17 @@ static void sw_bt_tx_cb(lv_event_t *e) {
   ui_manager_show_toast(on ? "已开启蓝牙出声" : "已关闭蓝牙，请接有线AUX", 2200);
 }
 
+static void bt_pair_btn_cb(lv_event_t *e) {
+  ui_manager_note_touch();
+  lv_obj_t *sw = (lv_obj_t *)lv_event_get_user_data(e);
+  box_prefs_set_bt_tx_en(true);
+  if (sw) {
+    lv_obj_add_state(sw, LV_STATE_CHECKED);
+  }
+  audio_hal_trigger_bt_pair();
+  ui_manager_show_toast("正在搜新音箱，请按音箱蓝牙键", 3500);
+}
+
 static void sw_24h_cb(lv_event_t *e) {
   bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
   box_prefs_set_24h(on);
@@ -615,7 +626,17 @@ static void rebuild_settings_content(void) {
       make_switch_row(c_aud, th, "提示音（唤醒/结束/错误）", prefs.prompt_tone_en, sw_prompt_cb);
       make_switch_row(c_aud, th, "新留言提示音", prefs.msg_tone_en, sw_msg_cb);
       make_switch_row(c_aud, th, "麦克风开启", !prefs.mic_muted, sw_mic_cb);
-      make_switch_row(c_aud, th, "蓝牙出声（关=有线）", prefs.bt_tx_en, sw_bt_tx_cb);
+      {
+        lv_obj_t *bt_sw =
+            make_switch_row(c_aud, th, "蓝牙出声（关=有线）", prefs.bt_tx_en, sw_bt_tx_cb);
+        lv_obj_t *bt_row = lv_obj_get_parent(bt_sw);
+        lv_obj_t *pair_btn = lv_btn_create(bt_row);
+        ui_style_pill_btn(pair_btn, th->primary, lv_color_white(), 10);
+        lv_obj_set_size(pair_btn, 84, 26);
+        lv_obj_align(pair_btn, LV_ALIGN_RIGHT_MID, -62, 0);
+        lv_obj_add_event_cb(pair_btn, bt_pair_btn_cb, LV_EVENT_CLICKED, bt_sw);
+        lv_obj_center(ui_create_cn_label(pair_btn, "换音箱", lv_color_white(), false));
+      }
       break;
     }
 

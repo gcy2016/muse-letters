@@ -1,18 +1,27 @@
 menu "Voice-Box Bluetooth A2DP Transmitter (MINI D1 ESP32)"
 
     config BTTX_PEER_NAME
-        string "Target Bluetooth speaker name (case-insensitive substring match)"
+        string "Preferred Bluetooth speaker name (optional, case-insensitive substring)"
         default "HK Onyx Studio 7"
         help
-            Bluetooth device name (or unique substring) of the target speaker.
-            Used for automatic discovery on first boot or if cached MAC fails.
+            Preferred Bluetooth device name (or unique substring) for fast
+            matching during normal boot/reconnect. Leave empty to match any
+            Bluetooth speaker purely by Class of Device (CoD) and signal strength.
+
+    config BTTX_AUTO_ANY_SPEAKER
+        bool "Auto-pair any Bluetooth speaker by Class of Device (CoD)"
+        default y
+        help
+            When enabled, automatically pairs with the strongest nearby classic
+            Bluetooth audio speaker/headset (Audio/Video CoD) if no preferred
+            name matches or when re-pairing is triggered via BT_EN pulse or BOOT.
 
     config BTTX_PEER_MAC
         string "Fixed target speaker MAC address (optional, e.g. AA:BB:CC:DD:EE:FF)"
         default ""
         help
             If non-empty, skips scanning and connects directly to this MAC address.
-            Leave empty to discover by BTTX_PEER_NAME and cache the MAC in NVS.
+            Leave empty to auto-discover and cache the paired speaker MAC in NVS.
 
     config BTTX_LOCAL_NAME
         string "Local Bluetooth device name"
@@ -39,8 +48,17 @@ menu "Voice-Box Bluetooth A2DP Transmitter (MINI D1 ESP32)"
         default 32
         help
             Internal pull-up enabled so leaving the pin unconnected defaults to
-            Bluetooth enabled. When driven LOW by ESP32-S3 (wired AUX mode),
-            this board cleanly disconnects Bluetooth and stops scanning.
+            Bluetooth enabled. Sustained LOW (>600 ms) disconnects Bluetooth for
+            wired AUX mode; a double LOW pulse (2 x ~120 ms) clears the cached
+            speaker MAC and starts auto-pairing a new speaker.
+
+    config BTTX_PAIR_BTN_GPIO
+        int "Onboard re-pair button GPIO (active-low, hold 2s; BOOT = GPIO0, -1 = off)"
+        range -1 39
+        default 0
+        help
+            Hold this button low for 2 seconds to clear the cached speaker MAC
+            and scan for any nearby Bluetooth speaker in pairing mode.
 
     config BTTX_LED_GPIO
         int "Status LED GPIO (MINI D1 onboard blue LED = GPIO2, -1 = off)"
