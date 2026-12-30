@@ -28,6 +28,7 @@
 #include "ota_update.h"
 #include "voice_app.h"
 #include "voice_config.h"
+#include "wg_tunnel.h"
 #include "wifi_ap.h"
 #include "wol.h"
 #include "music_player.h"
@@ -105,6 +106,8 @@ static esp_err_t status_get(httpd_req_t *req) {
   wifi_get_status(&w);
   voice_status_t v;
   voice_app_get_status(&v);
+  wg_tunnel_diag_t wgd;
+  wg_tunnel_get_diag(&wgd);
   wol_status_t wl;
   wol_get_status(&wl);
   char ssid[96], sta_ssid[96], last_error[128], voice_url[256];
@@ -118,7 +121,7 @@ static esp_err_t status_get(httpd_req_t *req) {
   char music_url[700];
   json_escape(music_current_url(), music_url, sizeof(music_url));
 
-  char body[2304];
+  char body[2560];
   int n = snprintf(
       body, sizeof(body),
       "{\"fw_version\":\"%s\",\"mode\":\"%s\","
@@ -127,7 +130,9 @@ static esp_err_t status_get(httpd_req_t *req) {
       "\"rssi\":%d,\"saved\":%u,\"last_error\":\"%s\"},"
       "\"cloud\":{\"configured\":%s,\"connected\":%s},"
       "\"voice\":{\"state\":\"%s\",\"sr_ready\":%s,\"token_set\":%s,"
-      "\"url\":\"%s\",\"wakes\":%lu,\"turns\":%lu,\"history\":%lu},"
+      "\"url\":\"%s\",\"route\":\"%s\",\"route_mode\":\"%s\","
+      "\"wg_up\":%s,\"stun\":\"%s\",\"wg_peer\":\"%s\","
+      "\"wakes\":%lu,\"turns\":%lu,\"history\":%lu},"
       "\"wol\":{\"mac\":\"%s\",\"sent\":%lu,\"fail\":%lu,\"last_ok\":%s,"
       "\"last_trigger\":\"%s\",\"last_error\":\"%s\"},"
       "\"music\":{\"playing\":%s,\"downloaded\":%lu,\"vol\":%d,\"url\":\"%s\"},"
@@ -140,6 +145,8 @@ static esp_err_t status_get(httpd_req_t *req) {
       cloud_connected() ? "true" : "false",
       voice_state_name(v.state), v.sr_ready ? "true" : "false",
       v.token_set ? "true" : "false", voice_url,
+      wg_tunnel_get_route_name(), wg_tunnel_get_mode_name(),
+      wgd.wg_up ? "true" : "false", wgd.stun_ep, wgd.peer_ep,
       (unsigned long)v.wake_count, (unsigned long)v.turn_count,
       (unsigned long)v.history_count,
       wl.mac, (unsigned long)wl.sent_count, (unsigned long)wl.fail_count,
@@ -511,10 +518,28 @@ static esp_err_t stop_get(httpd_req_t *req) {
   return httpd_resp_send(req, kOk, sizeof(kOk) - 1);
 }
 
+static esp_err_t route_get(httpd_req_t *req) {
+  char qs[64] = {0};
+  char mode[16] = {0};
+  if (httpd_req_get_url_query_str(req, qs, sizeof(qs)) == ESP_OK &&
+      httpd_query_key_value(qs, "mode", mode, sizeof(mode)) == ESP_OK) {
+    if (!wg_tunnel_set_mode_str(mode)) {
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid mode");
+    }
+  }
+  char resp[160];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"mode\":\"%s\",\"route\":\"%s\"}\n",
+           wg_tunnel_get_mode_name(), wg_tunnel_get_route_name());
+  set_cors(req);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, resp, strlen(resp));
+}
+
 esp_err_t ws_server_start(void) {
   httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
   config.httpd.server_port = 443;
   config.httpd.max_open_sockets = 7;
+  config.httpd.max_uri_handlers = 12;
   config.httpd.lru_purge_enable = true;
   // TLS handshakes need more stack than plain HTTP.
   config.httpd.stack_size = 10240;
@@ -578,6 +603,11 @@ esp_err_t ws_server_start(void) {
       .user_ctx = NULL};
   ESP_RETURN_ON_ERROR(
       httpd_register_uri_handler(s_server, &music_vol_uri), TAG, "music-vol");
+  const httpd_uri_t route_uri = {
+      .uri = "/api/route", .method = HTTP_GET, .handler = route_get,
+      .user_ctx = NULL};
+  ESP_RETURN_ON_ERROR(
+      httpd_register_uri_handler(s_server, &route_uri), TAG, "route");
 
   ESP_LOGI(TAG, "HTTPS listening on port 443");
   return ESP_OK;

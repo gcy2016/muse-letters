@@ -334,6 +334,54 @@ menu "Voice terminal (headless)"
             range 15000 210000
             default 190000
 
+        config VOICE_BACKUP_GW_URL
+            string "Backup cloud voice gateway URL (also hosts /wg-signal; leave placeholder in repo)"
+            default "BACKUP_GW_PLACEHOLDER"
+            help
+                Automatic fallback voice gateway URL when LAN and WireGuard UDP
+                hole-punching are unreachable (e.g. https://<server>/voice-api).
+                Also used for /wg-signal NAT endpoint exchange.
+
+        config VOICE_WG_ENABLE
+            bool "Enable WireGuard UDP hole-punching to home gaming laptop"
+            default y
+            help
+                When LAN gateway is unreachable (away from home), discovers
+                public UDP port via STUN, exchanges endpoints via /wg-signal,
+                and punches a direct WireGuard tunnel to the gaming laptop.
+                Falls back to VOICE_BACKUP_GW_URL if punching fails.
+
+        config VOICE_WG_PRIVATE_KEY
+            string "Box WireGuard private key (base64, leave empty in repo)"
+            depends on VOICE_WG_ENABLE
+            default ""
+
+        config VOICE_WG_PEER_PUBKEY
+            string "Gaming laptop WireGuard public key (base64, leave empty in repo)"
+            depends on VOICE_WG_ENABLE
+            default ""
+
+        config VOICE_WG_LOCAL_IP
+            string "Box WireGuard virtual IP"
+            depends on VOICE_WG_ENABLE
+            default "10.99.0.2"
+
+        config VOICE_WG_LOCAL_MASK
+            string "Box WireGuard subnet mask"
+            depends on VOICE_WG_ENABLE
+            default "255.255.255.0"
+
+        config VOICE_WG_PEER_GW_URL
+            string "Gaming laptop voice gateway URL inside WireGuard tunnel"
+            depends on VOICE_WG_ENABLE
+            default "http://10.99.0.1:5055"
+
+        config VOICE_WG_LISTEN_PORT
+            int "Box local UDP port shared by STUN and WireGuard"
+            depends on VOICE_WG_ENABLE
+            range 1024 65535
+            default 51825
+
     endmenu
 
     menu "Wake-on-LAN (WoL)"

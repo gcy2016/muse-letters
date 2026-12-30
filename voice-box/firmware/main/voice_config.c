@@ -14,6 +14,7 @@ static const char *TAG = "voice_cfg";
 #define VOICE_NVS_TOKEN "token"
 
 static char s_url[192];
+static char s_active_url[192];
 static char s_token[129];
 
 static void trim_trailing_slash(char *s) {
@@ -52,7 +53,22 @@ void voice_config_init(void) {
            s_token[0] ? "set" : "unset");
 }
 
-const char *voice_config_get_url(void) { return s_url; }
+const char *voice_config_get_url(void) {
+  return s_active_url[0] ? s_active_url : s_url;
+}
+
+const char *voice_config_get_primary_url(void) { return s_url; }
+
+void voice_config_set_active_url(const char *url) {
+  if (url == NULL || url[0] == '\0') {
+    s_active_url[0] = '\0';
+    return;
+  }
+  char clean[192];
+  strlcpy(clean, url, sizeof(clean));
+  trim_trailing_slash(clean);
+  strlcpy(s_active_url, clean, sizeof(s_active_url));
+}
 
 const char *voice_config_get_token(void) { return s_token; }
 

@@ -12,8 +12,14 @@ extern "C" {
 
 void voice_config_init(void);
 
-// Returns the active base URL (e.g. "https://RELAY_HOST_PLACEHOLDER/voice-api").
+// Returns the currently active gateway base URL (LAN, WireGuard, or backup).
 const char *voice_config_get_url(void);
+
+// Returns the configured primary (LAN) gateway base URL stored in NVS/Kconfig.
+const char *voice_config_get_primary_url(void);
+
+// Runtime-only active gateway override (NULL or "" reverts to primary URL).
+void voice_config_set_active_url(const char *url);
 
 // Returns the active X-Voice-Token (empty string if not provisioned).
 const char *voice_config_get_token(void);

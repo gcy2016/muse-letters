@@ -11,8 +11,13 @@ import ssl, socket, http.client
 import urllib.parse, urllib.request, urllib.error
 import concurrent.futures
 
-sys.path.insert(0, "D:/miu/voice-gateway/pylibs")
-sys.path.insert(0, "D:/miu/voice-gateway/pylibs")
+DATA_DIR = os.environ.get(
+    "VG_DATA_DIR",
+    "D:/miu/voice-gateway" if os.name == "nt" else "/root/voice-gateway",
+).rstrip("/\\")
+PYLIBS_DIR = os.environ.get("VG_PYLIBS_DIR", os.path.join(DATA_DIR, "pylibs"))
+if PYLIBS_DIR and PYLIBS_DIR not in sys.path:
+    sys.path.insert(0, PYLIBS_DIR)
 import numpy as np
 import sherpa_onnx
 try:
@@ -50,16 +55,16 @@ except Exception as _edge_imp_err:
         edge_tts = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BASE = os.environ.get("VG_SENSEVOICE_DIR", "D:/miu/voice-gateway/model")
-ONLINE_MODEL_ROOT = os.environ.get("VG_ONLINE_MODEL_DIR", "D:/miu/voice-gateway/models")
+BASE = os.environ.get("VG_SENSEVOICE_DIR", os.path.join(DATA_DIR, "model"))
+ONLINE_MODEL_ROOT = os.environ.get("VG_ONLINE_MODEL_DIR", os.path.join(DATA_DIR, "models"))
 if os.environ.get("VG_TOKEN"):
     TOKEN = os.environ["VG_TOKEN"]
 else:
-    TOKEN = open(os.environ.get("VG_TOKEN_FILE", "D:/miu/voice-gateway/token.txt")).read().strip()
+    TOKEN = open(os.environ.get("VG_TOKEN_FILE", os.path.join(DATA_DIR, "token.txt"))).read().strip()
 VOICE = os.environ.get("VG_VOICE", "zh-CN-XiaoxiaoNeural")
 TTS_PROXY = os.environ.get("VG_TTS_PROXY", "").strip() or None
 PORT = int(os.environ.get("VG_PORT", "5055"))
-BIND_HOST = os.environ.get("VG_HOST", "0.0.0.0")
+BIND_HOST = os.environ.get("VG_HOST", "0.0.0.0" if os.name == "nt" else "127.0.0.1")
 
 def load_env(path):
     d = {}
@@ -70,12 +75,16 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
-DS_KEY = load_env("D:/miu/voice-gateway/deepseek.env").get("DEEPSEEK_API_KEY", "")
+_DS_ENV_PATH = os.environ.get(
+    "VG_DEEPSEEK_ENV",
+    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+)
+DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
 
 RELAY_REPO = "gcy2016/AI_Corp"
 try:
-    RELAY_ISSUE = int(json.load(open("D:/miu/voice-gateway/relay.json"))["issue"])
-    GH_TOKEN = open("D:/miu/voice-gateway/github-token.txt").read().strip()
+    RELAY_ISSUE = int(json.load(open(os.path.join(DATA_DIR, "relay.json"), encoding="utf-8"))["issue"])
+    GH_TOKEN = open(os.path.join(DATA_DIR, "github-token.txt"), encoding="utf-8").read().strip()
 except Exception:
     RELAY_ISSUE = 0
     GH_TOKEN = ""
@@ -355,7 +364,7 @@ def llm(history, user_text):
 
 TAVILY_KEY = ""
 try:
-    TAVILY_KEY = open("D:/miu/voice-gateway/tavily.key").read().strip()
+    TAVILY_KEY = open(os.path.join(DATA_DIR, "tavily.key"), encoding="utf-8").read().strip()
 except Exception:
     pass
 
@@ -676,7 +685,19 @@ def _force_miu(history, user_text):
 TIMER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timer_audio")
 BOX_HTTPS = os.environ.get("VG_BOX_URL", "https://192.168.31.45")
 _last_box_ip = ["192.168.31.45"]
-GW_LAN_BASE = "http://192.168.31.32:5055"
+GW_LAN_BASE = os.environ.get("VG_LAN_BASE", "http://192.168.31.32:5055").rstrip("/")
+GW_WG_BASE = os.environ.get("VG_WG_BASE", "http://10.99.0.1:5055").rstrip("/")
+GW_PUBLIC_BASE = os.environ.get("VG_PUBLIC_BASE", "").rstrip("/")
+_wg_signal_lock = threading.Lock()
+_wg_signal_peers = {}
+
+def _active_audio_base():
+    if GW_PUBLIC_BASE:
+        return GW_PUBLIC_BASE
+    ip = _last_box_ip[0] or ""
+    if ip.startswith("10.99."):
+        return GW_WG_BASE
+    return GW_LAN_BASE
 _timers = {}
 _timers_lock = threading.Lock()
 _timer_counter = [0]
@@ -830,7 +851,7 @@ def _timer_fire(tid, announce):
         os.makedirs(TIMER_DIR, exist_ok=True)
         with open(os.path.join(TIMER_DIR, tid + ".mp3"), "wb") as f:
             f.write(base64.b64decode(b64))
-        url = GW_LAN_BASE + "/timer-audio/" + tid + ".mp3"
+        url = _active_audio_base() + "/timer-audio/" + tid + ".mp3"
         for attempt in range(12):
             if _box_play(url):
                 _timer_log(f"{tid}: announced on attempt {attempt + 1}: {announce}")
@@ -875,7 +896,7 @@ MUSIC_FETCHER_URL = os.environ.get("VG_MUSIC_FETCHER_URL", "").strip()
 if not MUSIC_FETCHER_URL:
     for _rp in (
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay.json"),
-        "D:/miu/voice-gateway/relay.json",
+        os.path.join(DATA_DIR, "relay.json"),
     ):
         try:
             with open(_rp, encoding="utf-8") as _rf:
@@ -954,7 +975,7 @@ def _register_song_proxy(upstream_url):
         while len(_song_proxy_order) > 30:
             old = _song_proxy_order.pop(0)
             _song_proxy_map.pop(old, None)
-    return f"{GW_LAN_BASE}/song-audio/{sid}"
+    return f"{_active_audio_base()}/song-audio/{sid}"
 
 def _song_worker(title, artist):
     try:
@@ -1817,7 +1838,7 @@ def _tts_subprocess_b64(clean):
         # Windows embeddable python (python311._pth) ignores PYTHONPATH, so inject pylibs via -c.
         py_code = (
             "import sys, runpy; "
-            "sys.path.insert(0, 'D:/miu/voice-gateway/pylibs'); "
+            f"sys.path.insert(0, {PYLIBS_DIR!r}); "
             "sys.argv = ['edge_tts', '--voice', sys.argv[1], '--text', sys.argv[2], '--write-media', sys.argv[3]]; "
             "runpy.run_module('edge_tts', run_name='__main__')"
         )
@@ -2533,10 +2554,39 @@ class H(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
-        if route not in ("/turn", "/stt", "/ask", "/song"):
+        if route not in ("/turn", "/stt", "/ask", "/song", "/wg-signal"):
             self.send_json(404, {"error": "not found"}); return
         if self.headers.get("X-Voice-Token") != TOKEN:
             self.send_json(401, {"error": "bad token"}); return
+        if route == "/wg-signal":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                req = json.loads(self.rfile.read(n).decode("utf-8")) if 0 < n < 4096 else {}
+            except Exception:
+                req = {}
+            role = str(req.get("role", "")).strip()
+            if role not in ("gaming", "box"):
+                self.send_json(400, {"ok": False, "error": "bad role"})
+                return
+            now_ts = time.time()
+            ip = str(req.get("ip", "")).strip()
+            try:
+                port = int(req.get("port", 0))
+            except Exception:
+                port = 0
+            lan_ip = str(req.get("lan_ip", "")).strip()
+            other = "box" if role == "gaming" else "gaming"
+            with _wg_signal_lock:
+                if ip and 1 <= port <= 65535:
+                    _wg_signal_peers[role] = {"ip": ip, "port": port, "lan_ip": lan_ip, "ts": now_ts}
+                peer = _wg_signal_peers.get(other)
+            resp = {"ok": True, "now": int(now_ts), "peer_ip": "", "peer_port": 0, "peer_age_s": -1}
+            if peer:
+                resp["peer_ip"] = peer["ip"]
+                resp["peer_port"] = peer["port"]
+                resp["peer_age_s"] = max(0, int(now_ts - peer["ts"]))
+            self.send_json(200, resp)
+            return
         _note_box_ip(self.client_address[0] if self.client_address else "")
         if route == "/song":
             # Screen preset tap: {"title": "...", "artist": "..."}

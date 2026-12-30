@@ -24,6 +24,7 @@
 #include "ui_manager.h"
 #include "voice_app.h"
 #include "voice_config.h"
+#include "wg_tunnel.h"
 #include "wifi_ap.h"
 #include "wol.h"
 #include "ws_server.h"
@@ -76,11 +77,12 @@ static void status_task(void *arg) {
                (unsigned long)audio.mic_ok_cnt, (unsigned long)audio.mic_err_cnt);
     }
     ESP_LOGI(TAG,
-             "fw=%s ap=%s sta=%s cloud=%s voice=%s(w=%lu,t=%lu) ip=%s heap=%lu uptime=%lus",
+             "fw=%s ap=%s sta=%s cloud=%s route=%s voice=%s(w=%lu,t=%lu) ip=%s heap=%lu uptime=%lus",
              ota_running_version(), wifi_ap_up() ? "up" : "down",
              wifi_sta_up() ? "up" : "down",
              cloud_connected() ? "up"
                                : (cloud_configured() ? "down" : "off"),
+             wg_tunnel_get_route_name(),
              voice_state_name(vs.state), (unsigned long)vs.wake_count,
              (unsigned long)vs.turn_count, ip,
              (unsigned long)esp_get_free_heap_size(),
