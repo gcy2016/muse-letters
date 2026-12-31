@@ -78,6 +78,10 @@ def load_env(path):
 
 # 2026-12-31 晚：大脑换 Gemini（AI Pro 每月 US$10 赠金抵扣，香港结算账号 01A742）。
 # DeepSeek 段注释保留在下方，换回时取消注释并注释 Gemini 段；钥匙 DATA_DIR/gemini.env。
+# 钥匙文件（GEMINI_API_KEY=... 一行，不入仓，部署前先放好）：
+#   服务器（新加坡）：/root/voice-gateway/gemini.env（DATA_DIR=/root/voice-gateway，已放，chmod 600）
+#   游戏本（Windows）：D:/miu/voice-gateway/gemini.env（DATA_DIR 默认 D:/miu/voice-gateway，尚未放，部署前先放）
+#   也可用环境变量 VG_GEMINI_ENV 指定钥匙文件路径，或直接设 GEMINI_API_KEY 环境变量。
 _DS_ENV_PATH = os.environ.get(
     "VG_GEMINI_ENV",
     os.path.join(DATA_DIR, "gemini.env"),
