@@ -37,8 +37,14 @@ static const char *TAG = "voice_app";
 #define WAKE_CMD_ID 1
 #define WOL_CMD_ID 2
 #define MIN_RECORD_MS 400
-#define POST_SPEAK_COOLDOWN_MS 800  // 1.3.22: longer cooldown, no speaker tail echo
-#define FOLLOWUP_MIN_SPEECH_MS 600  // 1.3.22: follow-up window speech gate
+#define POST_SPEAK_COOLDOWN_AUX_MS 150  // 1.5.1: wired AUX near-seamless handoff
+#define POST_SPEAK_COOLDOWN_BT_MS 280   // 1.5.1: BT A2DP ~200ms tail anti-echo guard
+#define FOLLOWUP_MIN_SPEECH_MS 250      // 1.5.1: faster follow-up speech gate (was 600ms)
+
+static inline uint32_t post_speak_cooldown_ms(void) {
+  return audio_hal_get_bt_tx_en() ? POST_SPEAK_COOLDOWN_BT_MS
+                                  : POST_SPEAK_COOLDOWN_AUX_MS;
+}
 #define PLAY_PREROLL_BYTES 4096     // 1.3.14: pre-buffer before playback
 #define PLAY_PREROLL_WAIT_MS 500
 #define UI_LEVEL_EMIT_INTERVAL_MS 100
@@ -768,7 +774,7 @@ static void voice_task(void *arg) {
         } else {
           audio_hal_play_error_tone();
         }
-        vTaskDelay(pdMS_TO_TICKS(POST_SPEAK_COOLDOWN_MS));
+        vTaskDelay(pdMS_TO_TICKS(post_speak_cooldown_ms()));
         s_afe_handle->reset_buffer(s_afe_data);
         s_afe_handle->reset_vad(s_afe_data);
         s_multinet->clean(s_mn_data);
@@ -841,7 +847,7 @@ static void voice_task(void *arg) {
               } else {
                 audio_hal_play_error_tone();
               }
-              vTaskDelay(pdMS_TO_TICKS(POST_SPEAK_COOLDOWN_MS));
+              vTaskDelay(pdMS_TO_TICKS(post_speak_cooldown_ms()));
               s_afe_handle->reset_buffer(s_afe_data);
               s_afe_handle->reset_vad(s_afe_data);
               s_multinet->clean(s_mn_data);
@@ -981,7 +987,7 @@ static void voice_task(void *arg) {
         voice_gateway_stt_stream_abort();
         if (!s_stop_req) {
           audio_hal_play_end_tone();
-          vTaskDelay(pdMS_TO_TICKS(POST_SPEAK_COOLDOWN_MS));
+          vTaskDelay(pdMS_TO_TICKS(post_speak_cooldown_ms()));
         }
         return_to_idle(&mn_fill, &followup_round, &level_window_max,
                        &last_level_ms, &last_followup_sec);
@@ -1004,7 +1010,7 @@ static void voice_task(void *arg) {
         }
 
         if (!s_stop_req) {
-          vTaskDelay(pdMS_TO_TICKS(s_last_turn_skip_followup ? 150 : POST_SPEAK_COOLDOWN_MS));
+          vTaskDelay(pdMS_TO_TICKS(s_last_turn_skip_followup ? 150 : post_speak_cooldown_ms()));
         }
         if (turn_ok && !s_stop_req && !s_last_turn_skip_followup &&
             CONFIG_VOICE_FOLLOWUP_WINDOW_MS > 0 &&
