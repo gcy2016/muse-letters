@@ -75,22 +75,13 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
-# 2026-12-31 大王版：大脑由 DeepSeek 换智谱免费 GLM-4.7-Flash。
-# 钥匙放 DATA_DIR/zhipu.env（ZHIPU_API_KEY=...），变量名沿用 DS_KEY 免改调用处。
-# 模型 glm-4.7-flash（原 deepseek-chat），地址 open.bigmodel.cn/api/paas/v4（原 api.deepseek.com）。
-# 原 DeepSeek 钥匙读取注释保留在下方，换回时取消注释并注释智谱段。
 _DS_ENV_PATH = os.environ.get(
-    "VG_ZHIPU_ENV",
-    os.path.join(DATA_DIR, "zhipu.env"),
+    "VG_DEEPSEEK_ENV",
+    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
 )
-DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
-# _DS_ENV_PATH = os.environ.get(
-#     "VG_DEEPSEEK_ENV",
-#     os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
-# )
-# DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
 
-RELAY_REPO = "gcy2016/AI_Corp"
+RELAY_REPO = "xy123646/voice-relay"  # 2026-12-31 大王版：转交 lulu（原 gcy2016/AI_Corp 转交小miu）
 try:
     RELAY_ISSUE = int(json.load(open(os.path.join(DATA_DIR, "relay.json"), encoding="utf-8"))["issue"])
     GH_TOKEN = open(os.path.join(DATA_DIR, "github-token.txt"), encoding="utf-8").read().strip()
@@ -363,9 +354,9 @@ def llm(history, user_text):
     if ctx:
         msgs.append({"role": "system", "content": ctx})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": "glm-4.7-flash", "messages": msgs,
+    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.7}).encode()
-    req = urllib.request.Request("https://open.bigmodel.cn/api/paas/v4/chat/completions", data=body,
+    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -402,34 +393,22 @@ def llm_web(history, user_text):
         if h.get("role") in ("user", "assistant") and h.get("content"):
             msgs.append({"role": h["role"], "content": str(h["content"])[:500]})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": "glm-4.7-flash", "messages": msgs,
+    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.5}).encode()
-    req = urllib.request.Request("https://open.bigmodel.cn/api/paas/v4/chat/completions", data=body,
+    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
     return data["choices"][0]["message"]["content"].strip()
 
-# 2026-12-31 大王版：不做转交。原提示词（含 ask_miu 说明）注释保留在下方，
-# 恢复转交时把新版换回原版即可。
-SYSTEM_SMART = ("你是小miu，正在通过语音和主人说话。"
+SYSTEM_SMART = ("你是噜噜大王的语音助手，正在通过语音和她说话。"  # 2026-12-31 大王版：原「你是小miu，CANYANG 的个人 AI 助手」
           "回复必须简短口语化，一般不超过 60 个汉字，一次只说一件事。"
           "不要用任何 Markdown、列表、代码或表情符号，因为回复会被朗读出来。"
-          "你有一个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）。"
-          "涉及主人本人的私事（邮箱、快递、日历、提醒、设备、电脑、账号）"
-          "或需要真正动手执行的动作（开关设备、发消息、查主人的东西），你没有权限也做不了，"
-          "直接回答：这个我回答不了，需要接入个人Agent才能处理。不要编造，不要假装能查。"
-          "普通闲聊和你能直接答的问题就直接答，不要动不动就调用工具。"
-          "实时信息不确定时先搜，不要编造。")
-# --- 原版 SYSTEM_SMART（转交版，注释保留）---
-# SYSTEM_SMART = ("你是小miu，CANYANG 的个人 AI 助手，正在通过语音和他说话。"
-#           "回复必须简短口语化，一般不超过 60 个汉字，一次只说一件事。"
-#           "不要用任何 Markdown、列表、代码或表情符号，因为回复会被朗读出来。"
-#           "你有两个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
-#           "ask_miu 用来把涉及 CANYANG 本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）"
-#           "或需要真正动手执行的动作（开关设备、关电脑、发消息、查他的东西）转交给小miu本人，"
-#           "因为只有小miu能访问他的账号和设备，你不能。普通闲聊和你能直接答的问题就直接答，"
-#           "不要动不动就调用工具。实时信息不确定时先搜，不要编造。")
+          "你有两个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
+          "ask_miu 用来把涉及噜噜大王本人的私事（她的邮箱、快递、日历、提醒、设备、电脑、账号）"
+          "或需要真正动手执行的动作（开关设备、关电脑、发消息、查她的东西）转交给她的个人 Agent lulu，"
+          "因为只有 lulu 能访问她的账号和设备，你不能。普通闲聊和你能直接答的问题就直接答，"
+          "不要动不动就调用工具。实时信息不确定时先搜，不要编造。")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -438,18 +417,17 @@ TOOLS = [
         "parameters": {"type": "object",
                        "properties": {"query": {"type": "string", "description": "搜索关键词"}},
                        "required": ["query"]}}},
-    # 2026-12-31 大王版：ask_miu 转交工具停用（注释保留，恢复时取消注释）
-#     {"type": "function", "function": {
-#         "name": "ask_miu",
-#         "description": "把请求转交给小miu本人处理。当请求涉及用户本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）或需要真正动手执行动作（开关设备、关电脑、发消息、查他的东西）时调用。",
-#         "parameters": {"type": "object",
-#                        "properties": {"request": {"type": "string", "description": "用户原话或整理后的请求"}},
-#                        "required": ["request"]}}},
+    {"type": "function", "function": {
+        "name": "ask_miu",
+        "description": "把请求转交给噜噜大王的个人 Agent lulu 处理。当请求涉及用户本人的私事（她的邮箱、快递、日历、提醒、设备、电脑、账号）或需要真正动手执行动作（开关设备、关电脑、发消息、查她的东西）时调用。",
+        "parameters": {"type": "object",
+                       "properties": {"request": {"type": "string", "description": "用户原话或整理后的请求"}},
+                       "required": ["request"]}}},
 ]
 
 # --- Persistent HTTPS Keep-Alive pool for DeepSeek API ---
 
-_DS_HOST = "open.bigmodel.cn"  # 2026-12-31 大王版：原 api.deepseek.com
+_DS_HOST = "api.deepseek.com"
 _DS_SSL_CTX = ssl.create_default_context()
 _DS_POOL_LOCK = threading.Lock()
 _DS_IDLE_CONNS = []  # LIFO list of (HTTPSConnection, last_used_monotonic)
@@ -499,7 +477,7 @@ def _prewarm_ds_conn(warm_prefix_cache=False):
         if warm_prefix_cache:
             # Single 1-token request at server startup warms both Keep-Alive TLS and DeepSeek prefix KV cache
             msgs = [{"role": "system", "content": SYSTEM_SMART}, {"role": "user", "content": "好"}]
-            payload = {"model": "glm-4.7-flash", "messages": msgs, "tools": TOOLS,
+            payload = {"model": "deepseek-chat", "messages": msgs, "tools": TOOLS,
                        "tool_choice": "auto", "max_tokens": 1, "temperature": 0.0}
             conn, resp = _ds_post(json.dumps(payload).encode(), timeout=15)
             try:
@@ -530,7 +508,7 @@ def _ds_post(body_bytes, timeout=40):
     }
     conn, reused = _acquire_ds_conn(timeout=timeout)
     try:
-        conn.request("POST", "/api/paas/v4/chat/completions", body=body_bytes, headers=headers)
+        conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
         resp = conn.getresponse()
         return conn, resp
     except (http.client.HTTPException, OSError, ssl.SSLError, EOFError):
@@ -542,7 +520,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
         conn = _open_ds_conn(timeout=timeout)
         try:
-            conn.request("POST", "/api/paas/v4/chat/completions", body=body_bytes, headers=headers)
+            conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
             resp = conn.getresponse()
             return conn, resp
         except Exception:
@@ -553,7 +531,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
 
 def ds_chat(msgs, tools=None):
-    payload = {"model": "glm-4.7-flash", "messages": msgs,
+    payload = {"model": "deepseek-chat", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6}
     if tools:
         payload["tools"] = tools
@@ -564,7 +542,7 @@ def ds_chat(msgs, tools=None):
         raw = resp.read()
         if resp.status >= 400:
             raise urllib.error.HTTPError(
-                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                "https://api.deepseek.com/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw),
             )
         if not resp.will_close:
@@ -581,7 +559,7 @@ def ds_chat(msgs, tools=None):
 def ds_chat_stream(msgs, tools=None, on_delta=None):
     """SSE streaming variant of ds_chat over persistent Keep-Alive TLS.
     Returns {"role": "assistant", "content": str, ["tool_calls": list]}."""
-    payload = {"model": "glm-4.7-flash", "messages": msgs,
+    payload = {"model": "deepseek-chat", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6, "stream": True}
     if tools:
         payload["tools"] = tools
@@ -595,7 +573,7 @@ def ds_chat_stream(msgs, tools=None, on_delta=None):
         if resp.status >= 400:
             raw_err = resp.read()
             raise urllib.error.HTTPError(
-                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                "https://api.deepseek.com/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw_err),
             )
         while True:
@@ -688,29 +666,17 @@ def _maybe_cant_do(text):
         return True
     return bool(_MAYBE_CANT_DO_RE.search(text))
 
-# 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
-# DS 回答不了时不再转交小miu，直接答复需要接入个人Agent。
-NO_AGENT_REPLY = "这个我回答不了，需要接入个人Agent才能处理。"
-
-def _relay_answer(history, user_text, lane="no-agent"):
-    return NO_AGENT_REPLY, lane
+def _relay_answer(history, user_text, lane="miu"):
+    if not (RELAY_ISSUE and GH_TOKEN):
+        return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
+    reply = ask_miu(history, user_text)
+    if reply:
+        return reply, lane
+    return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
 
 
 def _force_miu(history, user_text):
-    return _relay_answer(history, user_text, "no-agent")
-
-# --- 原版 _relay_answer / _force_miu（转交版，注释保留）---
-# def _relay_answer(history, user_text, lane="miu"):
-#     if not (RELAY_ISSUE and GH_TOKEN):
-#         return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
-#     reply = ask_miu(history, user_text)
-#     if reply:
-#         return reply, lane
-#     return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
-# 
-# 
-# def _force_miu(history, user_text):
-#     return _relay_answer(history, user_text, "miu-forced")
+    return _relay_answer(history, user_text, "miu-forced")
 
 
 # ---------------- voice timer: fully local, no LLM ----------------
@@ -1273,10 +1239,9 @@ def ask_smart(history, user_text):
                 args = json.loads((call.get("function") or {}).get("arguments") or "{}")
             except Exception:
                 args = {}
-            # 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
-#             if name == "ask_miu":
-#                 return _relay_answer(history, args.get("request") or user_text)
-            if name == "web_search":  # 2026-12-31 大王版：原 elif，因上方 ask_miu 分支注释改为 if
+            if name == "ask_miu":
+                return _relay_answer(history, args.get("request") or user_text)
+            elif name == "web_search":
                 lane = "web"
                 try:
                     ctx = tavily_search(args.get("query") or user_text)
@@ -1585,13 +1550,12 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
                 args = json.loads((call.get("function") or {}).get("arguments") or "{}")
             except Exception:
                 args = {}
-            # 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
-#             if name == "ask_miu":
-#                 reply, miu_lane = _relay_answer(history, args.get("request") or user_text)
-#                 for s in split_sentences(reply):
-#                     emit_sentence(s, miu_lane)
-#                 return reply, miu_lane
-            if name == "web_search":  # 2026-12-31 大王版：原 elif，因上方 ask_miu 分支注释改为 if
+            if name == "ask_miu":
+                reply, miu_lane = _relay_answer(history, args.get("request") or user_text)
+                for s in split_sentences(reply):
+                    emit_sentence(s, miu_lane)
+                return reply, miu_lane
+            elif name == "web_search":
                 lane = "web"
                 try:
                     ctx = tavily_search(args.get("query") or user_text)
@@ -1618,31 +1582,30 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
     return text_out, lane
 
 
-# 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）；以下 gh_api / ask_miu 为转交实现，整段注释保留
-# def gh_api(method, path, obj=None):
-#     data = json.dumps(obj).encode() if obj is not None else None
-#     req = urllib.request.Request("https://api.github.com" + path, data=data, method=method,
-#         headers={"Authorization": "Bearer " + GH_TOKEN,
-#                  "Accept": "application/vnd.github+json",
-#                  "Content-Type": "application/json",
-#                  "User-Agent": "voice-gateway"})
-#     with urllib.request.urlopen(req, timeout=15) as r:
-#         return json.load(r)
+def gh_api(method, path, obj=None):
+    data = json.dumps(obj).encode() if obj is not None else None
+    req = urllib.request.Request("https://api.github.com" + path, data=data, method=method,
+        headers={"Authorization": "Bearer " + GH_TOKEN,
+                 "Accept": "application/vnd.github+json",
+                 "Content-Type": "application/json",
+                 "User-Agent": "voice-gateway"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
 
-# def ask_miu(history, user_text, wait_s=180):
-#     # 把问题发到 AI_Corp 转接帖叫醒小miu，等他的回复评论，再朗读。
-#     if not (RELAY_ISSUE and GH_TOKEN):
-#         return None
+def ask_miu(history, user_text, wait_s=180):
+    # 把问题发到 voice-relay 转接帖叫醒 lulu，等她的回复评论，再朗读。（2026-12-31 大王版，原 AI_Corp 叫醒小miu）
+    if not (RELAY_ISSUE and GH_TOKEN):
+        return None
     turn = uuid.uuid4().hex[:8]
     hist = ""
     if history:
         lines = []
         for h in history[-4:]:
-            who = "他" if h.get("role") == "user" else "小miu"
+            who = "大王" if h.get("role") == "user" else "盒子"
             lines.append("%s：%s" % (who, str(h.get("content", ""))[:60]))
         if lines:
             hist = "\n刚才的对话：\n" + "\n".join(lines)
-    body = ("/miu 【语音转接】turn=%s\n他问：%s%s\n"
+    body = ("/lulu 【语音转接】turn=%s\n大王问：%s%s\n"
             "请用一两句口语短句回答，不要用 Markdown、列表或链接，回答会被语音朗读。"
             "回复方法：在本帖发一条新评论，第一行写【语音回复】turn=%s，第二行起写回答正文。"
             "只回答问题本身，不要提转接过程。" % (turn, user_text, hist, turn))
