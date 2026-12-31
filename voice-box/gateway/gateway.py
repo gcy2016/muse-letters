@@ -76,16 +76,24 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
-# 2026-12-31 大王版：大脑换回 DeepSeek（智谱免费 GLM-4.7-Flash 并发太低、频繁 429 误转交）。
-# 智谱段注释保留在下方，换回时取消注释并注释 DeepSeek 段；钥匙 DATA_DIR/zhipu.env 还在。
+# 2026-12-31 晚：大脑换 Gemini（AI Pro 每月 US$10 赠金抵扣，香港结算账号 01A742）。
+# DeepSeek 段注释保留在下方，换回时取消注释并注释 Gemini 段；钥匙 DATA_DIR/gemini.env。
 _DS_ENV_PATH = os.environ.get(
-    "VG_DEEPSEEK_ENV",
-    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+    "VG_GEMINI_ENV",
+    os.path.join(DATA_DIR, "gemini.env"),
 )
-DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
-_LLM_HOST = "api.deepseek.com"
-_LLM_PATH = "/chat/completions"
-_LLM_MODEL = "deepseek-chat"
+DS_KEY = load_env(_DS_ENV_PATH).get("GEMINI_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("GEMINI_API_KEY", "")
+_LLM_HOST = "generativelanguage.googleapis.com"
+_LLM_PATH = "/v1beta/openai/chat/completions"
+_LLM_MODEL = "gemini-3.5-flash-lite"
+# _DS_ENV_PATH = os.environ.get(
+#     "VG_DEEPSEEK_ENV",
+#     os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+# )
+# DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+# _LLM_HOST = "api.deepseek.com"
+# _LLM_PATH = "/chat/completions"
+# _LLM_MODEL = "deepseek-chat"
 _LLM_URL = f"https://{_LLM_HOST}{_LLM_PATH}"
 # _DS_ENV_PATH = os.environ.get(
 #     "VG_ZHIPU_ENV",
