@@ -75,11 +75,20 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
+# 2026-12-31 大王版：大脑由 DeepSeek 换智谱免费 GLM-4.7-Flash。
+# 钥匙放 DATA_DIR/zhipu.env（ZHIPU_API_KEY=...），变量名沿用 DS_KEY 免改调用处。
+# 模型 glm-4.7-flash（原 deepseek-chat），地址 open.bigmodel.cn/api/paas/v4（原 api.deepseek.com）。
+# 原 DeepSeek 钥匙读取注释保留在下方，换回时取消注释并注释智谱段。
 _DS_ENV_PATH = os.environ.get(
-    "VG_DEEPSEEK_ENV",
-    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+    "VG_ZHIPU_ENV",
+    os.path.join(DATA_DIR, "zhipu.env"),
 )
-DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
+# _DS_ENV_PATH = os.environ.get(
+#     "VG_DEEPSEEK_ENV",
+#     os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+# )
+# DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
 
 RELAY_REPO = "xy123646/voice-relay"  # 2026-12-31 大王版：转交 lulu（原 gcy2016/AI_Corp 转交小miu）
 try:
@@ -354,9 +363,9 @@ def llm(history, user_text):
     if ctx:
         msgs.append({"role": "system", "content": ctx})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
+    body = json.dumps({"model": "glm-4.7-flash", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.7}).encode()
-    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
+    req = urllib.request.Request("https://open.bigmodel.cn/api/paas/v4/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -393,9 +402,9 @@ def llm_web(history, user_text):
         if h.get("role") in ("user", "assistant") and h.get("content"):
             msgs.append({"role": h["role"], "content": str(h["content"])[:500]})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
+    body = json.dumps({"model": "glm-4.7-flash", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.5}).encode()
-    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
+    req = urllib.request.Request("https://open.bigmodel.cn/api/paas/v4/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -427,7 +436,7 @@ TOOLS = [
 
 # --- Persistent HTTPS Keep-Alive pool for DeepSeek API ---
 
-_DS_HOST = "api.deepseek.com"
+_DS_HOST = "open.bigmodel.cn"  # 2026-12-31 大王版：原 api.deepseek.com
 _DS_SSL_CTX = ssl.create_default_context()
 _DS_POOL_LOCK = threading.Lock()
 _DS_IDLE_CONNS = []  # LIFO list of (HTTPSConnection, last_used_monotonic)
@@ -477,7 +486,7 @@ def _prewarm_ds_conn(warm_prefix_cache=False):
         if warm_prefix_cache:
             # Single 1-token request at server startup warms both Keep-Alive TLS and DeepSeek prefix KV cache
             msgs = [{"role": "system", "content": SYSTEM_SMART}, {"role": "user", "content": "好"}]
-            payload = {"model": "deepseek-chat", "messages": msgs, "tools": TOOLS,
+            payload = {"model": "glm-4.7-flash", "messages": msgs, "tools": TOOLS,
                        "tool_choice": "auto", "max_tokens": 1, "temperature": 0.0}
             conn, resp = _ds_post(json.dumps(payload).encode(), timeout=15)
             try:
@@ -508,7 +517,7 @@ def _ds_post(body_bytes, timeout=40):
     }
     conn, reused = _acquire_ds_conn(timeout=timeout)
     try:
-        conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
+        conn.request("POST", "/api/paas/v4/chat/completions", body=body_bytes, headers=headers)
         resp = conn.getresponse()
         return conn, resp
     except (http.client.HTTPException, OSError, ssl.SSLError, EOFError):
@@ -520,7 +529,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
         conn = _open_ds_conn(timeout=timeout)
         try:
-            conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
+            conn.request("POST", "/api/paas/v4/chat/completions", body=body_bytes, headers=headers)
             resp = conn.getresponse()
             return conn, resp
         except Exception:
@@ -531,7 +540,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
 
 def ds_chat(msgs, tools=None):
-    payload = {"model": "deepseek-chat", "messages": msgs,
+    payload = {"model": "glm-4.7-flash", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6}
     if tools:
         payload["tools"] = tools
@@ -542,7 +551,7 @@ def ds_chat(msgs, tools=None):
         raw = resp.read()
         if resp.status >= 400:
             raise urllib.error.HTTPError(
-                "https://api.deepseek.com/chat/completions",
+                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw),
             )
         if not resp.will_close:
@@ -559,7 +568,7 @@ def ds_chat(msgs, tools=None):
 def ds_chat_stream(msgs, tools=None, on_delta=None):
     """SSE streaming variant of ds_chat over persistent Keep-Alive TLS.
     Returns {"role": "assistant", "content": str, ["tool_calls": list]}."""
-    payload = {"model": "deepseek-chat", "messages": msgs,
+    payload = {"model": "glm-4.7-flash", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6, "stream": True}
     if tools:
         payload["tools"] = tools
@@ -573,7 +582,7 @@ def ds_chat_stream(msgs, tools=None, on_delta=None):
         if resp.status >= 400:
             raw_err = resp.read()
             raise urllib.error.HTTPError(
-                "https://api.deepseek.com/chat/completions",
+                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw_err),
             )
         while True:
