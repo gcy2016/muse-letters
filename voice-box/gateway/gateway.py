@@ -6,8 +6,7 @@
 #   legacy whole-pack JSON preserved when stream is omitted.
 # - Preserves /turn, /stt, /ask semantics, X-Voice-Token auth, 3 lanes (chat/web/miu),
 #   CANT_DO_MARKERS forced miu handoff (miu-forced), and ask_smart exception -> miu-exc -> llm fallback.
-import sys, os, io, json, re, base64, struct, random, subprocess, tempfile, threading, time, uuid, wave, queue, asyncio
-from datetime import datetime, timedelta, timezone
+import sys, os, io, json, re, base64, struct, subprocess, tempfile, threading, time, uuid, wave, queue, asyncio
 import ssl, socket, http.client
 import urllib.parse, urllib.request, urllib.error
 import concurrent.futures
@@ -76,33 +75,18 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
-# 2026-12-31 大王版：大脑由 DeepSeek 换智谱免费 GLM-4.7-Flash。
-# 钥匙放 DATA_DIR/zhipu.env（ZHIPU_API_KEY=...），变量名沿用 DS_KEY 免改调用处。
-# 模型 glm-4.7-flash（原 deepseek-chat），地址 open.bigmodel.cn/api/paas/v4（原 api.deepseek.com）。
-# 原 DeepSeek 钥匙读取注释保留在下方，换回时取消注释并注释智谱段。
+# 2026-12-31 大王版：大脑换回 DeepSeek（智谱免费 GLM-4.7-Flash 并发太低、频繁 429 误转交）。
+# 智谱段注释保留在下方，换回时取消注释并注释 DeepSeek 段；钥匙 DATA_DIR/zhipu.env 还在。
 _DS_ENV_PATH = os.environ.get(
-    "VG_ZHIPU_ENV",
-    os.path.join(DATA_DIR, "zhipu.env"),
+    "VG_DEEPSEEK_ENV",
+    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
 )
-DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
-_LLM_HOST = "open.bigmodel.cn"  # 2026-12-31 大王版：原 api.deepseek.com
-_LLM_PATH = "/api/paas/v4/chat/completions"
-_LLM_MODEL = "glm-4.7-flash"
-# 备份机若未配置 zhipu.env 但显式配置了 VG_DEEPSEEK_ENV，则自动回退 DeepSeek
-if not DS_KEY:
-    _FALLBACK_DS_ENV = os.environ.get("VG_DEEPSEEK_ENV", "").strip()
-    if _FALLBACK_DS_ENV and os.path.exists(_FALLBACK_DS_ENV):
-        DS_KEY = load_env(_FALLBACK_DS_ENV).get("DEEPSEEK_API_KEY", "")
-        if DS_KEY:
-            _LLM_HOST = "api.deepseek.com"
-            _LLM_PATH = "/chat/completions"
-            _LLM_MODEL = "deepseek-chat"
-_LLM_URL = f"https://{_LLM_HOST}{_LLM_PATH}"
+DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
 # _DS_ENV_PATH = os.environ.get(
-#     "VG_DEEPSEEK_ENV",
-#     os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+#     "VG_ZHIPU_ENV",
+#     os.path.join(DATA_DIR, "zhipu.env"),
 # )
-# DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+# DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
 
 RELAY_REPO = "xy123646/voice-relay"  # 2026-12-31 大王版：转交 lulu（原 gcy2016/AI_Corp 转交小miu）
 try:
@@ -377,9 +361,9 @@ def llm(history, user_text):
     if ctx:
         msgs.append({"role": "system", "content": ctx})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": _LLM_MODEL, "messages": msgs,
+    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.7}).encode()
-    req = urllib.request.Request(_LLM_URL, data=body,
+    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -416,9 +400,9 @@ def llm_web(history, user_text):
         if h.get("role") in ("user", "assistant") and h.get("content"):
             msgs.append({"role": h["role"], "content": str(h["content"])[:500]})
     msgs.append({"role": "user", "content": user_text})
-    body = json.dumps({"model": _LLM_MODEL, "messages": msgs,
+    body = json.dumps({"model": "deepseek-chat", "messages": msgs,
                        "max_tokens": 300, "temperature": 0.5}).encode()
-    req = urllib.request.Request(_LLM_URL, data=body,
+    req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -427,43 +411,13 @@ def llm_web(history, user_text):
 SYSTEM_SMART = ("你是噜噜大王的语音助手，正在通过语音和她说话。"  # 2026-12-31 大王版：原「你是小miu，CANYANG 的个人 AI 助手」
           "回复必须简短口语化，一般不超过 60 个汉字，一次只说一件事。"
           "不要用任何 Markdown、列表、代码或表情符号，因为回复会被朗读出来。"
-          "你有四个工具：play_song 用来直接在音箱上播放歌曲（用户想听歌、点歌、按心情/场景/风格/歌手推荐并播放时直接选一首具体歌曲调用它，绝不要说放不了或转交 lulu）；"
-          "manage_alarm 用来设置、查询或取消闹钟和倒计时提醒（不要把闹钟和倒计时转交 lulu）；"
-          "web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
-          "ask_miu 用来把涉及噜噜大王本人的私事（她的邮箱、快递、日历、设备、电脑、账号）"
-          "或需要真正动手执行的外部动作（开关设备、关电脑、发消息、查她的东西）转交给她的个人 Agent lulu，"
+          "你有两个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
+          "ask_miu 用来把涉及噜噜大王本人的私事（她的邮箱、快递、日历、提醒、设备、电脑、账号）"
+          "或需要真正动手执行的动作（开关设备、关电脑、发消息、查她的东西）转交给她的个人 Agent lulu，"
           "因为只有 lulu 能访问她的账号和设备，你不能。普通闲聊和你能直接答的问题就直接答，"
           "不要动不动就调用工具。实时信息不确定时先搜，不要编造。")
 
 TOOLS = [
-    {"type": "function", "function": {
-        "name": "play_song",
-        "description": "在音箱盒子上直接播放一首指定歌曲。当用户想听歌、点歌、按心情/场景/风格/歌手随便放一首歌（例如「来首适合下雨天听的歌」「帮我随便放一首林俊杰的歌」「放首轻松的歌」）时，直接挑选一首最合适的具体歌曲名和歌手调用本工具。",
-        "parameters": {"type": "object",
-                       "properties": {
-                           "title": {"type": "string", "description": "具体歌曲名（不含书名号）"},
-                           "artist": {"type": "string", "description": "歌手名（可选）"},
-                       },
-                       "required": ["title"]}}},
-    {"type": "function", "function": {
-        "name": "manage_alarm",
-        "description": "在语音盒子上设置定点闹钟、每天重复闹钟、倒计时提醒，或查询/取消已设闹钟。时间一律按北京时间（24小时制）处理。",
-        "parameters": {"type": "object",
-                       "properties": {
-                           "action": {
-                               "type": "string",
-                               "enum": ["set_alarm", "set_timer", "list", "cancel"],
-                               "description": "操作类型：set_alarm 定点闹钟，set_timer 倒计时，list 查询闹钟，cancel 取消闹钟",
-                           },
-                           "hour": {"type": "integer", "description": "24小时制小时（0-23），set_alarm 必填"},
-                           "minute": {"type": "integer", "description": "分钟（0-59），默认 0"},
-                           "day_offset": {"type": "integer", "description": "日期偏移：0=今天，1=明天，2=后天；省略时若今天已过则自动顺延到明天"},
-                           "repeat": {"type": "string", "enum": ["once", "daily"], "description": "once 单次，daily 每天重复"},
-                           "seconds": {"type": "integer", "description": "倒计时秒数（3-86400），set_timer 必填"},
-                           "content": {"type": "string", "description": "提醒事项内容（可选，如 起床/开会/吃药）"},
-                           "query": {"type": "string", "description": "cancel 时匹配关键词或 all 表示全部取消（如 all/起床/7点半/last）"},
-                       },
-                       "required": ["action"]}}},
     {"type": "function", "function": {
         "name": "web_search",
         "description": "联网搜索最新信息。当问题涉及实时或外部事实（天气、新闻、价格、汇率、路线、营业时间、知识查询等），而你不确定或需要最新数据时调用。",
@@ -472,7 +426,7 @@ TOOLS = [
                        "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "ask_miu",
-        "description": "把请求转交给噜噜大王的个人 Agent lulu 处理。当请求涉及用户本人的私事（她的邮箱、快递、日历、设备、电脑、账号）或需要真正动手执行的外部动作（开关设备、关电脑、发消息、查她的东西）时调用。不要用于点歌或闹钟。",
+        "description": "把请求转交给噜噜大王的个人 Agent lulu 处理。当请求涉及用户本人的私事（她的邮箱、快递、日历、提醒、设备、电脑、账号）或需要真正动手执行动作（开关设备、关电脑、发消息、查她的东西）时调用。",
         "parameters": {"type": "object",
                        "properties": {"request": {"type": "string", "description": "用户原话或整理后的请求"}},
                        "required": ["request"]}}},
@@ -480,7 +434,7 @@ TOOLS = [
 
 # --- Persistent HTTPS Keep-Alive pool for DeepSeek API ---
 
-_DS_HOST = _LLM_HOST
+_DS_HOST = "api.deepseek.com"
 _DS_SSL_CTX = ssl.create_default_context()
 _DS_POOL_LOCK = threading.Lock()
 _DS_IDLE_CONNS = []  # LIFO list of (HTTPSConnection, last_used_monotonic)
@@ -530,7 +484,7 @@ def _prewarm_ds_conn(warm_prefix_cache=False):
         if warm_prefix_cache:
             # Single 1-token request at server startup warms both Keep-Alive TLS and DeepSeek prefix KV cache
             msgs = [{"role": "system", "content": SYSTEM_SMART}, {"role": "user", "content": "好"}]
-            payload = {"model": _LLM_MODEL, "messages": msgs, "tools": TOOLS,
+            payload = {"model": "deepseek-chat", "messages": msgs, "tools": TOOLS,
                        "tool_choice": "auto", "max_tokens": 1, "temperature": 0.0}
             conn, resp = _ds_post(json.dumps(payload).encode(), timeout=15)
             try:
@@ -561,7 +515,7 @@ def _ds_post(body_bytes, timeout=40):
     }
     conn, reused = _acquire_ds_conn(timeout=timeout)
     try:
-        conn.request("POST", _LLM_PATH, body=body_bytes, headers=headers)
+        conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
         resp = conn.getresponse()
         return conn, resp
     except (http.client.HTTPException, OSError, ssl.SSLError, EOFError):
@@ -573,7 +527,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
         conn = _open_ds_conn(timeout=timeout)
         try:
-            conn.request("POST", _LLM_PATH, body=body_bytes, headers=headers)
+            conn.request("POST", "/chat/completions", body=body_bytes, headers=headers)
             resp = conn.getresponse()
             return conn, resp
         except Exception:
@@ -584,7 +538,7 @@ def _ds_post(body_bytes, timeout=40):
             raise
 
 def ds_chat(msgs, tools=None):
-    payload = {"model": _LLM_MODEL, "messages": msgs,
+    payload = {"model": "deepseek-chat", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6}
     if tools:
         payload["tools"] = tools
@@ -595,7 +549,7 @@ def ds_chat(msgs, tools=None):
         raw = resp.read()
         if resp.status >= 400:
             raise urllib.error.HTTPError(
-                _LLM_URL,
+                "https://api.deepseek.com/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw),
             )
         if not resp.will_close:
@@ -612,7 +566,7 @@ def ds_chat(msgs, tools=None):
 def ds_chat_stream(msgs, tools=None, on_delta=None):
     """SSE streaming variant of ds_chat over persistent Keep-Alive TLS.
     Returns {"role": "assistant", "content": str, ["tool_calls": list]}."""
-    payload = {"model": _LLM_MODEL, "messages": msgs,
+    payload = {"model": "deepseek-chat", "messages": msgs,
                "max_tokens": 400, "temperature": 0.6, "stream": True}
     if tools:
         payload["tools"] = tools
@@ -626,7 +580,7 @@ def ds_chat_stream(msgs, tools=None, on_delta=None):
         if resp.status >= 400:
             raw_err = resp.read()
             raise urllib.error.HTTPError(
-                _LLM_URL,
+                "https://api.deepseek.com/chat/completions",
                 resp.status, resp.reason, resp.headers, io.BytesIO(raw_err),
             )
         while True:
@@ -755,21 +709,9 @@ def _active_audio_base():
     if ip.startswith("10.99."):
         return GW_WG_BASE
     return GW_LAN_BASE
-_BJT = timezone(timedelta(hours=8))
-ALARMS_FILE = os.path.join(DATA_DIR, "alarms.json")
-ALARM_RINGTONE_PATH = os.environ.get(
-    "VG_ALARM_RINGTONE",
-    os.path.join(DATA_DIR, "alarm_ringtone.mp3"),
-).strip()
-ALARM_RINGTONE_DUR = int(os.environ.get("VG_ALARM_RINGTONE_DUR", "300") or "300")
 _timers = {}
 _timers_lock = threading.Lock()
 _timer_counter = [0]
-_alarms = []
-_alarms_lock = threading.Lock()
-_alarm_seq = [0]
-_alarm_sched_started = [False]
-_last_alarm_id = [""]
 
 _CN_DIGITS = {"\u96f6": 0, "\u4e00": 1, "\u4e8c": 2, "\u4e24": 2, "\u4e09": 3, "\u56db": 4,
               "\u4e94": 5, "\u516d": 6, "\u4e03": 7, "\u516b": 8, "\u4e5d": 9}
@@ -797,20 +739,18 @@ _TIMER_RE = re.compile(
     r"(|\d+|[\u96f6\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e]+)\s*"
     r"(\u79d2\u949f|\u79d2|\u5206\u949f|\u5206|\u5c0f\u65f6|\u949f\u5934)"
     r"\s*(?:\u4e4b\u540e|\u4ee5\u540e|\u540e)\s*"
-    r"(?:\u53eb\u6211|\u558a\u6211|\u63d0\u9192\u6211|\u53eb\u9192\u6211|\u95f9\u949f|\u54cd)(?:\u4e00\u58f0)?[\uff0c,\u3001]?\s*(.*)")
+    r"(?:\u53eb\u6211|\u558a\u6211|\u63d0\u9192\u6211|\u53eb\u9192\u6211)(?:\u4e00\u58f0)?[\uff0c,\u3001]?\s*(.*)")
 
-_TIMER_ALT_RE = re.compile(
-    r"(?:\u5b9a|\u8bbe|\u8bbe\u7f6e|\u5f00|\u6765|\u52a0)(?:\u4e00\u4e2a|\u4e2a|\u4e00\u4e0b)?\s*"
-    r"(|\d+|[\u96f6\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e]+)\s*"
-    r"(\u79d2\u949f|\u79d2|\u5206\u949f|\u5206|\u5c0f\u65f6|\u949f\u5934)\s*"
-    r"(?:\u4e4b\u540e|\u4ee5\u540e|\u540e)?\s*(?:\u7684)?\s*"
-    r"(?:\u5012\u8ba1\u65f6|\u8ba1\u65f6\u5668|\u95f9\u949f|\u63d0\u9192)[\uff0c,\u3001]?\s*(.*)")
-
-def _parse_dur_match(user_text, m):
+def _timer_parse(user_text):
+    m = _TIMER_RE.search(user_text or "")
+    if not m:
+        return None
     num_s, unit = m.group(1), m.group(2)
     content = (m.group(3) or "").strip(" \u3002\uff01!\uff1f?\uff0c,")
     mult = 1 if unit.startswith("\u79d2") else (60 if unit.startswith("\u5206") else 3600)
     if num_s == "":
+        # empty number group only legitimately comes from a leading
+        # (half) right before the unit; a bare unit means no timer.
         if m.start(2) == 0 or user_text[m.start(2) - 1] != "\u534a":
             return None
         secs = mult // 2
@@ -819,328 +759,9 @@ def _parse_dur_match(user_text, m):
         if not n or n <= 0:
             return None
         secs = n * mult
-    if secs < 3 or secs > 24 * 3600:
+    if secs < 3 or secs > 12 * 3600:
         return None
     return secs, content
-
-def _timer_parse(user_text):
-    text = user_text or ""
-    m = _TIMER_RE.search(text)
-    if m:
-        res = _parse_dur_match(text, m)
-        if res:
-            return res
-    m2 = _TIMER_ALT_RE.search(text)
-    if m2:
-        res = _parse_dur_match(text, m2)
-        if res:
-            return res
-    return None
-
-def _now_bjt():
-    return datetime.now(_BJT)
-
-def _save_alarms_locked():
-    try:
-        os.makedirs(os.path.dirname(ALARMS_FILE) or ".", exist_ok=True)
-        tmp = ALARMS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"seq": _alarm_seq[0], "alarms": _alarms}, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, ALARMS_FILE)
-    except Exception as e:
-        _timer_log(f"save alarms err: {e!r}")
-
-def _format_bjt_time(hour, minute):
-    if hour < 6:
-        period = "凌晨"
-        h12 = hour
-    elif hour < 12:
-        period = "早上"
-        h12 = hour
-    elif hour == 12:
-        period = "中午"
-        h12 = 12
-    elif hour < 18:
-        period = "下午"
-        h12 = hour - 12
-    else:
-        period = "晚上"
-        h12 = hour - 12
-    if minute == 0:
-        m_str = "整"
-    elif minute == 30:
-        m_str = "半"
-    elif minute < 10:
-        m_str = f"零{minute}分"
-    else:
-        m_str = f"{minute}分"
-    return f"{period}{h12}点{m_str}"
-
-def _format_alarm_when(item, now_dt=None):
-    now_dt = now_dt or _now_bjt()
-    if item.get("repeat") == "daily":
-        return "每天" + _format_bjt_time(int(item["hour"]), int(item["minute"]))
-    fire_dt = datetime.fromtimestamp(item["fire_ts"], _BJT)
-    delta_days = (fire_dt.date() - now_dt.date()).days
-    if delta_days == 0:
-        day_lbl = "今天"
-    elif delta_days == 1:
-        day_lbl = "明天"
-    elif delta_days == 2:
-        day_lbl = "后天"
-    else:
-        day_lbl = f"{fire_dt.month}月{fire_dt.day}日"
-    return day_lbl + _format_bjt_time(fire_dt.hour, fire_dt.minute)
-
-def _compute_alarm_fire_ts(hour, minute, day_offset=None, repeat="once", now_dt=None):
-    now_dt = now_dt or _now_bjt()
-    hour = int(hour)
-    minute = int(minute)
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        return None
-    if repeat == "daily":
-        target = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if target <= now_dt + timedelta(seconds=2):
-            target += timedelta(days=1)
-        return target.timestamp()
-    if day_offset is not None:
-        target = (now_dt + timedelta(days=int(day_offset))).replace(
-            hour=hour, minute=minute, second=0, microsecond=0)
-        if target <= now_dt + timedelta(seconds=2):
-            return None
-        return target.timestamp()
-    target = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if target <= now_dt + timedelta(seconds=2):
-        target += timedelta(days=1)
-    return target.timestamp()
-
-_ALARM_TIME_RE = re.compile(
-    r"(?P<day>每天|每日|天天|大后天|后天|明天|明早|明晚|今天|今早|今晚)?\s*"
-    r"(?P<period>凌晨|半夜|早上|早晨|清晨|上午|中午|下午|傍晚|晚上|晚间|夜里)?\s*"
-    r"(?P<hour>\d{1,2}|[零一二两三四五六七八九十]+)\s*"
-    r"(?:(?P<colon>[:：])\s*(?P<cmin>\d{1,2})|"
-    r"(?:点钟|点|时)\s*(?P<min>整|半|一刻|三刻|\d{1,2}|[零一二两三四五六七八九十]+)?\s*(?:分)?)")
-
-_ALARM_INTENT_RE = re.compile(r"闹钟|叫醒|叫我|喊我|提醒我|提醒一下|定个|定一个|设个|设一个|设置.*闹钟")
-_ALARM_LIST_RE = re.compile(
-    r"(?:有哪些|有什么|几个|多少个|查一下|查查|查询|看看|查看|列出|都有哪些|定了哪些|设了哪些).*"
-    r"(?:闹钟|提醒|倒计时|计时器)|(?:闹钟|提醒|倒计时|计时器)(?:列表|有哪些|有几个|几点|什么时候)")
-_ALARM_CANCEL_RE = re.compile(
-    r"(?:取消|删除|删掉|关掉|关闭|清空|清除|撤掉|撤销|不要)(?:掉|了)?.*"
-    r"(?:闹钟|提醒|倒计时|计时器)|把.*(?:闹钟|提醒|倒计时|计时器).*(?:取消|删除|删掉|关掉|关闭|清空|清除)")
-
-def _parse_minute_token(tok):
-    if not tok or tok == "整":
-        return 0
-    if tok == "半":
-        return 30
-    if tok == "一刻":
-        return 15
-    if tok == "三刻":
-        return 45
-    if tok.isdigit():
-        return int(tok)
-    if tok.startswith("零") and len(tok) > 1:
-        v = _cn_to_int(tok[1:])
-        return v
-    return _cn_to_int(tok)
-
-def _extract_alarm_content(text, time_span):
-    # Extract reminder content after action verb or around the alarm phrase
-    after = text[time_span[1]:]
-    m_act = re.search(r"(?:叫醒我|叫我|喊我|提醒我|提醒一下)(?:一声|一下)?[，,、\s]*(.*)", after)
-    if m_act:
-        c = m_act.group(1)
-    else:
-        m_pre = re.search(r"(?:闹钟)[，,、\s]*(.*)", after)
-        c = m_pre.group(1) if m_pre else ""
-    c = re.sub(r"^(?:的闹钟|闹钟|一声|一下|吧|呀|啊|哦)+", "", (c or "").strip())
-    c = re.sub(r"(?:的闹钟|闹钟|一声|吧|呀|啊|哦|了)$", "", c.strip())
-    c = c.strip(" 。！!？?，,、")
-    if c in ("的", "了", "一下", "一声", "闹钟", "提醒", "起来"):
-        return ""
-    return c[:40]
-
-def _alarm_parse(user_text):
-    text = (user_text or "").strip()
-    if not text or not _ALARM_INTENT_RE.search(text):
-        return None
-    if _ALARM_CANCEL_RE.search(text) or _ALARM_LIST_RE.search(text):
-        return None
-    m = _ALARM_TIME_RE.search(text)
-    if not m:
-        return None
-    hour_s = m.group("hour")
-    hour = int(hour_s) if hour_s.isdigit() else _cn_to_int(hour_s)
-    if hour is None or hour < 0 or hour > 24:
-        return None
-    if m.group("colon"):
-        minute = int(m.group("cmin"))
-    else:
-        minute = _parse_minute_token(m.group("min"))
-    if minute is None or not (0 <= minute <= 59):
-        return None
-
-    day_tok = m.group("day") or ""
-    period = m.group("period") or ""
-    repeat = "once"
-    day_offset = None
-    if day_tok in ("每天", "每日", "天天"):
-        repeat = "daily"
-    elif day_tok == "今天":
-        day_offset = 0
-    elif day_tok == "今早":
-        day_offset = 0
-        period = period or "早上"
-    elif day_tok == "今晚":
-        day_offset = 0
-        period = period or "晚上"
-    elif day_tok == "明天":
-        day_offset = 1
-    elif day_tok == "明早":
-        day_offset = 1
-        period = period or "早上"
-    elif day_tok == "明晚":
-        day_offset = 1
-        period = period or "晚上"
-    elif day_tok == "后天":
-        day_offset = 2
-    elif day_tok == "大后天":
-        day_offset = 3
-
-    now_dt = _now_bjt()
-    if period in ("下午", "傍晚", "晚上", "晚间", "夜里"):
-        if 1 <= hour <= 11:
-            hour += 12
-        elif hour == 12 and period in ("晚上", "晚间", "夜里"):
-            hour = 0
-    elif period == "中午":
-        if 1 <= hour <= 4:
-            hour += 12
-    elif period in ("凌晨", "半夜"):
-        if hour == 12:
-            hour = 0
-    elif period in ("早上", "早晨", "清晨", "上午"):
-        if hour == 12:
-            hour = 0
-    else:
-        if hour == 24:
-            hour = 0
-        elif 1 <= hour <= 11 and repeat == "once" and day_offset is None:
-            # Ambiguous 1..11 without AM/PM and without explicit date:
-            # pick today AM if still ahead, else today PM if still ahead, else tomorrow AM.
-            cand_am = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            cand_pm = now_dt.replace(hour=hour + 12, minute=minute, second=0, microsecond=0)
-            if cand_am <= now_dt + timedelta(seconds=2) and cand_pm > now_dt + timedelta(seconds=2):
-                hour += 12
-    if hour == 24:
-        hour = 0
-
-    fire_ts = _compute_alarm_fire_ts(hour, minute, day_offset=day_offset, repeat=repeat, now_dt=now_dt)
-    if fire_ts is None:
-        return None
-    content = _extract_alarm_content(text, m.span())
-    return {
-        "hour": hour,
-        "minute": minute,
-        "fire_ts": fire_ts,
-        "repeat": repeat,
-        "content": content,
-    }
-
-def _add_alarm_entry(kind, fire_ts, hour=None, minute=None, repeat="once", content="", duration_s=0):
-    _ensure_alarm_scheduler()
-    with _alarms_lock:
-        _alarm_seq[0] += 1
-        aid = f"{'t' if kind == 'timer' else 'a'}{_alarm_seq[0]}"
-        fire_dt = datetime.fromtimestamp(fire_ts, _BJT)
-        item = {
-            "id": aid,
-            "kind": kind,
-            "fire_ts": float(fire_ts),
-            "hour": int(fire_dt.hour if hour is None else hour),
-            "minute": int(fire_dt.minute if minute is None else minute),
-            "repeat": repeat if repeat in ("once", "daily") else "once",
-            "content": (content or "").strip(),
-            "duration_s": int(duration_s or 0),
-            "created_at": time.time(),
-        }
-        _alarms.append(item)
-        _alarms.sort(key=lambda x: x["fire_ts"])
-        _last_alarm_id[0] = aid
-        _save_alarms_locked()
-    return item
-
-def _list_alarms_reply():
-    _ensure_alarm_scheduler()
-    now_dt = _now_bjt()
-    with _alarms_lock:
-        items = list(_alarms)
-    if not items:
-        return "你现在没有设置闹钟或提醒。"
-    parts = []
-    for it in items[:6]:
-        when = _format_alarm_when(it, now_dt)
-        c = it.get("content")
-        parts.append(f"{when}{c}" if c else when)
-    extra = f"等共{len(items)}个" if len(items) > 6 else ""
-    return f"你现在有{len(items)}个闹钟或提醒：{'，'.join(parts)}{extra}。"
-
-def _cancel_alarms_reply(query=""):
-    _ensure_alarm_scheduler()
-    q = (query or "").strip()
-    now_dt = _now_bjt()
-    with _alarms_lock:
-        if not _alarms:
-            return "你现在没有正在生效的闹钟或提醒。"
-        if q.lower() in ("all", "全部", "所有") or any(w in q for w in ("所有", "全部", "清空", "都")):
-            cnt = len(_alarms)
-            _alarms.clear()
-            _save_alarms_locked()
-            _timer_log(f"cancelled all {cnt} alarms")
-            return f"好的，已经帮你取消了全部{cnt}个闹钟和提醒。"
-
-        matched = []
-        # Try matching explicit hour/minute mentioned in cancel phrase
-        m_t = _ALARM_TIME_RE.search(q)
-        target_hm = None
-        if m_t:
-            hs = m_t.group("hour")
-            h = int(hs) if hs.isdigit() else _cn_to_int(hs)
-            mn = int(m_t.group("cmin")) if m_t.group("colon") else _parse_minute_token(m_t.group("min"))
-            if h is not None and mn is not None:
-                target_hm = (h % 24, mn)
-        if target_hm is not None:
-            th, tm = target_hm
-            for it in _alarms:
-                if int(it["minute"]) == tm and (int(it["hour"]) == th or int(it["hour"]) % 12 == th % 12):
-                    matched.append(it)
-        elif "倒计时" in q or "计时器" in q:
-            matched = [it for it in _alarms if it.get("kind") == "timer"]
-        elif q.lower() in ("last", "") or any(w in q for w in ("刚才", "刚刚", "最近", "最后一个", "这个", "那个")):
-            if _last_alarm_id[0]:
-                matched = [it for it in _alarms if it["id"] == _last_alarm_id[0]]
-            if not matched:
-                matched = [max(_alarms, key=lambda x: x.get("created_at", 0))]
-        else:
-            # Content substring match
-            clean_q = re.sub(r"(?:取消|删除|删掉|关掉|关闭|把|这个|那个|的|闹钟|提醒|倒计时|计时器)", "", q).strip(" 。！!？?，,")
-            if clean_q:
-                matched = [it for it in _alarms if clean_q in (it.get("content") or "") or clean_q in _format_alarm_when(it, now_dt)]
-            if not matched and len(_alarms) == 1:
-                matched = [_alarms[0]]
-            elif not matched and not clean_q:
-                matched = [max(_alarms, key=lambda x: x.get("created_at", 0))]
-
-        if not matched:
-            return "没找到匹配的闹钟，你可以先问我有哪些闹钟。"
-        mids = {it["id"] for it in matched}
-        _alarms[:] = [it for it in _alarms if it["id"] not in mids]
-        _save_alarms_locked()
-
-    desc = "、".join(_format_alarm_when(it, now_dt) + (it.get("content") or "") for it in matched[:3])
-    _timer_log(f"cancelled {len(matched)} alarm(s): {desc}")
-    return f"好的，已经帮你取消了{desc}的闹钟。"
 
 def _dur_spoken(secs):
     if secs % 3600 == 0:
@@ -1424,182 +1045,27 @@ def _timer_fire(tid, announce):
     except Exception as e:
         _timer_log(f"{tid}: fire exc {e!r}")
 
-def _alarm_announce_text(item):
-    c = (item.get("content") or "").strip()
-    if item.get("kind") == "timer":
-        return f"时间到了，{c}。" if c else "时间到了，你定的计时器响了。"
-    t_spoken = _format_bjt_time(int(item["hour"]), int(item["minute"]))
-    if c:
-        return f"闹钟响了，现在是{t_spoken}，提醒你{c}。"
-    return f"闹钟响了，现在是{t_spoken}。"
-
-def _resolve_alarm_ringtone():
-    for p in (
-        ALARM_RINGTONE_PATH,
-        os.path.join(DATA_DIR, "alarm_ringtone.mp3"),
-        os.path.join(TIMER_DIR, "alarm_ringtone.mp3"),
-    ):
-        if p and os.path.isfile(p) and os.path.getsize(p) > 0:
-            return p
-    return ""
-
-def _alarm_fire_entry(fid, item):
-    ringtone = _resolve_alarm_ringtone()
-    if ringtone:
-        url = _active_audio_base() + "/timer-audio/alarm_ringtone.mp3"
-        c = (item.get("content") or "").strip()
-        title = f"闹钟·{c}" if c else ("计时器提醒" if item.get("kind") == "timer" else "小噜闹钟")
-        artist = _format_bjt_time(int(item["hour"]), int(item["minute"]))
-        for attempt in range(12):
-            if _box_play(url, title=title, artist=artist, dur=ALARM_RINGTONE_DUR):
-                _timer_log(f"{fid}: ringtone playing on attempt {attempt + 1}: {title} ({artist}) via {url}")
-                return
-            time.sleep(10)
-        _timer_log(f"{fid}: box unreachable after retries (ringtone), dropped")
-        return
-    _timer_fire(fid, _alarm_announce_text(item))
-
-def _alarm_scheduler_loop():
-    while True:
-        try:
-            now_ts = time.time()
-            due = []
-            with _alarms_lock:
-                changed = False
-                kept = []
-                for it in _alarms:
-                    if it["fire_ts"] <= now_ts:
-                        due.append(dict(it))
-                        if it.get("repeat") == "daily":
-                            nxt = _compute_alarm_fire_ts(it["hour"], it["minute"], repeat="daily")
-                            if nxt:
-                                it["fire_ts"] = nxt
-                                kept.append(it)
-                        changed = True
-                    else:
-                        kept.append(it)
-                if changed:
-                    _alarms[:] = sorted(kept, key=lambda x: x["fire_ts"])
-                    _save_alarms_locked()
-            for it in due:
-                fid = f"{it['id']}_{int(now_ts)}"
-                threading.Thread(target=_alarm_fire_entry, args=(fid, it), daemon=True).start()
-        except Exception as e:
-            _timer_log(f"scheduler exc: {e!r}")
-        time.sleep(1.0)
-
-def _ensure_alarm_scheduler():
-    if _alarm_sched_started[0]:
-        return
-    with _alarms_lock:
-        if _alarm_sched_started[0]:
-            return
-        _alarm_sched_started[0] = True
-        if os.path.exists(ALARMS_FILE):
-            try:
-                data = json.load(open(ALARMS_FILE, encoding="utf-8"))
-                _alarm_seq[0] = int(data.get("seq", 0) or 0)
-                now_ts = time.time()
-                loaded = []
-                for it in (data.get("alarms") or []):
-                    if not isinstance(it, dict) or "fire_ts" not in it:
-                        continue
-                    if it.get("repeat") == "daily":
-                        if float(it["fire_ts"]) <= now_ts:
-                            nxt = _compute_alarm_fire_ts(it["hour"], it["minute"], repeat="daily")
-                            if nxt:
-                                it["fire_ts"] = nxt
-                        loaded.append(it)
-                    elif float(it["fire_ts"]) >= now_ts - 120:
-                        loaded.append(it)
-                _alarms[:] = sorted(loaded, key=lambda x: x["fire_ts"])
-                if loaded:
-                    _last_alarm_id[0] = max(loaded, key=lambda x: x.get("created_at", 0)).get("id", "")
-                _save_alarms_locked()
-                _timer_log(f"loaded {len(_alarms)} alarm(s) from {ALARMS_FILE}")
-            except Exception as e:
-                _timer_log(f"load alarms err: {e!r}")
-        th = threading.Thread(target=_alarm_scheduler_loop, daemon=True)
-        th.start()
-
-def try_handle_alarm(user_text):
-    """Handle local countdown timers, fixed/daily alarms, alarm list, and cancel."""
-    text = (user_text or "").strip()
-    if not text:
-        return None
-    if _ALARM_CANCEL_RE.search(text):
-        return _cancel_alarms_reply(text)
-    if _ALARM_LIST_RE.search(text) and not _timer_parse(text):
-        return _list_alarms_reply()
-    parsed_timer = _timer_parse(text)
-    if parsed_timer:
-        secs, content = parsed_timer
-        item = _add_alarm_entry("timer", time.time() + secs, content=content, duration_s=secs)
-        _timer_log(f"{item['id']}: set timer {secs}s content={content!r}")
-        if content:
-            return f"好的，{_dur_spoken(secs)}后提醒你{content}。"
-        return f"好的，{_dur_spoken(secs)}后叫你。"
-    parsed_alarm = _alarm_parse(text)
-    if parsed_alarm:
-        item = _add_alarm_entry(
-            "alarm",
-            parsed_alarm["fire_ts"],
-            hour=parsed_alarm["hour"],
-            minute=parsed_alarm["minute"],
-            repeat=parsed_alarm["repeat"],
-            content=parsed_alarm["content"],
-        )
-        when = _format_alarm_when(item)
-        c = item.get("content") or ""
-        _timer_log(f"{item['id']}: set alarm {when} repeat={item['repeat']} content={c!r}")
-        if c:
-            return f"好的，已定好{when}的闹钟，提醒你{c}。"
-        return f"好的，已定好{when}的闹钟。"
-    return None
-
 def try_start_timer(user_text):
-    return try_handle_alarm(user_text)
-
-def handle_alarm_tool(args):
-    """Execute LLM manage_alarm tool call and return spoken confirmation."""
-    action = str((args or {}).get("action") or "").strip().lower()
-    if action == "list":
-        return _list_alarms_reply()
-    if action == "cancel":
-        return _cancel_alarms_reply(str((args or {}).get("query") or "last"))
-    if action == "set_timer":
-        try:
-            secs = int((args or {}).get("seconds") or 0)
-        except Exception:
-            secs = 0
-        if secs < 3 or secs > 24 * 3600:
-            return "倒计时时长需要在三秒到二十四小时之间。"
-        content = str((args or {}).get("content") or "").strip()
-        item = _add_alarm_entry("timer", time.time() + secs, content=content, duration_s=secs)
-        _timer_log(f"{item['id']}: tool set timer {secs}s content={content!r}")
-        return f"好的，{_dur_spoken(secs)}后提醒你{content}。" if content else f"好的，{_dur_spoken(secs)}后叫你。"
-    if action == "set_alarm":
-        try:
-            hour = int((args or {}).get("hour"))
-            minute = int((args or {}).get("minute") or 0)
-        except Exception:
-            return "没听清要定几点，请再说一次具体时间。"
-        day_offset = (args or {}).get("day_offset")
-        if day_offset is not None:
-            try:
-                day_offset = int(day_offset)
-            except Exception:
-                day_offset = None
-        repeat = str((args or {}).get("repeat") or "once").strip().lower()
-        content = str((args or {}).get("content") or "").strip()
-        fire_ts = _compute_alarm_fire_ts(hour, minute, day_offset=day_offset, repeat=repeat)
-        if fire_ts is None:
-            return "这个时间已经过了，请换一个未来的时间。"
-        item = _add_alarm_entry("alarm", fire_ts, hour=hour, minute=minute, repeat=repeat, content=content)
-        when = _format_alarm_when(item)
-        _timer_log(f"{item['id']}: tool set alarm {when} repeat={item['repeat']} content={content!r}")
-        return f"好的，已定好{when}的闹钟，提醒你{content}。" if content else f"好的，已定好{when}的闹钟。"
-    return "没听懂闹钟操作，你可以直接说定几点闹钟、查闹钟或取消闹钟。"
+    """Register a countdown if user_text is a timer request; return ack text."""
+    parsed = _timer_parse(user_text)
+    if not parsed:
+        return None
+    secs, content = parsed
+    if content:
+        announce = f"\u65f6\u95f4\u5230\u4e86\uff0c{content}\u3002"
+        ack = f"\u597d\u7684\uff0c{_dur_spoken(secs)}\u540e\u63d0\u9192\u4f60{content}\u3002"
+    else:
+        announce = "\u65f6\u95f4\u5230\u4e86\uff0c\u4f60\u5b9a\u7684\u8ba1\u65f6\u5668\u54cd\u4e86\u3002"
+        ack = f"\u597d\u7684\uff0c{_dur_spoken(secs)}\u540e\u53eb\u4f60\u3002"
+    with _timers_lock:
+        _timer_counter[0] += 1
+        tid = f"t{_timer_counter[0]}"
+        th = threading.Timer(secs, _timer_fire, args=(tid, announce))
+        th.daemon = True
+        _timers[tid] = th
+        th.start()
+    _timer_log(f"{tid}: set {secs}s content={content!r}")
+    return ack
 
 
 # ---------------- song request: voice + preset playlist via cloud function ----------------
@@ -1633,100 +1099,31 @@ PRESET_PLAYLIST = [
     {"title": "晴天", "artist": "周杰伦"},
 ]
 
-ARTIST_DEFAULT_SONGS = {
-    "林俊杰": ["江南", "修炼爱情", "可惜没如果", "曹操", "她说", "不为谁而作的歌", "醉赤壁"],
-    "周杰伦": ["晴天", "青花瓷", "稻香", "七里香", "夜曲", "告白气球", "简单爱"],
-    "许嵩": ["断桥残雪", "素颜", "庐州月", "清明雨上", "有何不可", "玫瑰花的葬礼"],
-    "邓紫棋": ["泡沫", "光年之外", "喜欢你", "句号", "倒数"],
-    "陈奕迅": ["十年", "富士山下", "孤勇者", "好久不见", "K歌之王", "浮夸"],
-    "薛之谦": ["演员", "丑八怪", "认真的雪", "绅士", "刚刚好"],
-    "毛不易": ["消愁", "像我这样的人", "平凡的一天", "借"],
-    "五月天": ["倔强", "突然好想你", "知足", "温柔", "干杯"],
-    "张杰": ["这，就是爱", "逆战", "天下", "勿忘心安"],
-    "周深": ["大鱼", "起风了", "小美满", "光亮"],
-    "王菲": ["红豆", "匆匆那年", "传奇", "如愿"],
-    "孙燕姿": ["遇见", "天黑黑", "绿光", "我怀念的"],
-    "林宥嘉": ["说谎", "成全", "残酷月光", "兜圈"],
-    "李荣浩": ["李白", "模特", "年少有为", "乌梅子酱"],
-    "陶喆": ["爱很简单", "就是爱你", "普通朋友", "小镇姑娘"],
-    "王力宏": ["唯一", "大城小爱", "你不知道的事", "花田错"],
-    "张学友": ["吻别", "一路上有你", "遥远的她", "祝福"],
-    "方大同": ["爱爱爱", "特别的人", "春风吹", "三人游"],
-    "蔡依林": ["日不落", "说爱你", "倒带", "爱情三十六计"],
-    "梁静茹": ["勇气", "暖暖", "可惜不是你", "宁夏"],
-}
-_last_random_song = [""]
-
-# Descriptive/mood/style phrases should bypass local regex and let the LLM
-# play_song tool pick a real song title.
-_SONG_MOOD_HINTS = (
-    "适合", "推荐", "开心", "快乐", "伤感", "悲伤", "难过", "失恋", "治愈",
-    "轻松", "舒缓", "安静", "温柔", "浪漫", "助眠", "睡觉", "催眠", "放松",
-    "运动", "跑步", "健身", "开车", "学习", "工作", "下雨", "雨天", "夜晚",
-    "深夜", "早晨", "纯音乐", "轻音乐", "钢琴", "吉他", "摇滚", "民谣",
-    "流行", "爵士", "古典", "说唱", "电音", "老歌", "新歌", "热门", "抖音",
-    "英文", "英语", "粤语", "欧美", "日文", "韩文", "怀旧", "好听", "经典",
-    "节奏", "动感", "氛围", "风格", "类型", "最近火", "排行榜",
-)
-
-_SONG_RANDOM_ONLY_RE = re.compile(
-    r"^(?:(?:请|麻烦|帮我|给我|替我|能不能|可以|我要|我想)\s*)*"
-    r"(?:(?:随便|随机|再|换|重新)?\s*(?:放|播放|来|听|点|点歌|点播)\s*(?:一下|一首|首|个|一段|一曲|曲)?\s*(?:歌|歌曲|音乐)|"
-    r"(?:随便|随机)\s*(?:放|播放|来|点)\s*(?:一首|首|一曲|曲)|"
-    r"(?:换|切)(?:一下|一首|首)?(?:歌|曲)?|下一首(?:歌)?)\s*[。！？.!?]*$"
-)
-
 _SONG_REQ_RE = re.compile(
-    r"^(?:(?:请|麻烦|帮我|给我|替我|能不能|可以|我要|我想)\s*)*"
-    r"(?:(?:随便|随机|再|换|重新)\s*)*"
-    r"(?:(?:我想听|想听|播放|点歌|点播)(?:一下|一遍|一首|首|个|一段|一曲|曲)?|"
-    r"(?:来|听|点)(?:一首|首|一曲|曲)|"
-    r"放(?:一下|一遍|一首|首|一段|一曲|曲|(?![下心假学弃松开在到进出回走过大小慢快着了个这那])))"
+    r"^(?:(?:请|麻烦|帮我|给我)\s*)?"
+    r"(?:(?:我想听|想听|播放|点歌)(?:一下|一首|首|个|一段|一曲|曲)?|"
+    r"(?:来|听|点)(?:一下|一首|首|一段|一曲|曲)|"
+    r"放(?:一下|一首|首|一段|一曲|曲|(?![下心假学弃松开在到进出回走过大小慢快着了个这那])))"
     r"\s*(?:《(?P<book>[^》]{1,30})》|(?P<plain>[^，。！？,.!?]{1,30}?))"
-    r"(?P<tail>这首歌|的歌曲|的歌|歌曲|歌)?\s*[。！？.!?]*$")
-
-def _pick_random_from(items):
-    pool = [x for x in items if x != _last_random_song[0]] or list(items)
-    choice = random.choice(pool)
-    _last_random_song[0] = choice
-    return choice
+    r"(?:这首歌|的歌|歌)?\s*[。！？.!?]*$")
 
 def _song_parse(user_text):
-    """Return (title, artist) if user_text is a direct local song request, else None."""
+    """Return (title, artist) if user_text is a song request, else None."""
     text = (user_text or "").strip()
-    if not text:
-        return None
-    if _SONG_RANDOM_ONLY_RE.match(text):
-        item = _pick_random_from(PRESET_PLAYLIST)
-        return item["title"], item["artist"]
     m = _SONG_REQ_RE.match(text)
     if not m:
         return None
-    book = (m.group("book") or "").strip()
-    raw_name = book or (m.group("plain") or "").strip()
-    tail = m.group("tail") or ""
-    name = re.sub(r"^(?:随便|随机|一下|一遍|一首|首|一段|一曲|曲)\s*", "", raw_name).strip()
-    if not name or name in ("歌", "歌曲", "音乐", "一首歌", "首", "一首", "一下", "一遍"):
-        item = _pick_random_from(PRESET_PLAYLIST)
-        return item["title"], item["artist"]
-    # Mood/style/recommendation phrases should go to LLM play_song tool
-    if (not book) and any(h in name for h in _SONG_MOOD_HINTS):
+    name = (m.group("book") or m.group("plain") or "").strip()
+    name = re.sub(r"^(?:一下|一首|首|一段|一曲|曲)\s*", "", name).strip()
+    if not name or name in ("歌", "音乐", "一首歌", "首", "一首", "一下"):
         return None
-    # "放一首林俊杰的歌" -> artist-only request
-    if (not book) and tail in ("的歌", "的歌曲") and ("的" not in name) and ("唱的" not in name):
-        artist = name
-        if artist in ARTIST_DEFAULT_SONGS:
-            return _pick_random_from(ARTIST_DEFAULT_SONGS[artist]), artist
-        return "", artist
     artist = ""
     for sep in ("唱的", "的"):
         if sep in name:
-            head, _, rest = name.partition(sep)
-            if head and rest:
-                artist, name = head.strip(), rest.strip()
+            head, _, tail = name.partition(sep)
+            if head and tail:
+                artist, name = head.strip(), tail.strip()
             break
-    if (not book) and any(h in name for h in _SONG_MOOD_HINTS):
-        return None
     for item in PRESET_PLAYLIST:
         if item["title"] == name:
             artist = artist or item["artist"]
@@ -1735,8 +1132,7 @@ def _song_parse(user_text):
 
 def _fetch_song_url(title, artist):
     """Ask the cloud function to fetch the song; return (play_url, title, duration)."""
-    q = f"{artist} {title}".strip() if (artist and title) else (title or artist)
-    body = json.dumps({"query": q, "artist": artist,
+    body = json.dumps({"query": title, "artist": artist,
                        "name": title}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(MUSIC_FETCHER_URL.rstrip("/") + "/fetch",
                                  data=body,
@@ -1745,7 +1141,7 @@ def _fetch_song_url(title, artist):
         out = json.loads(r.read().decode("utf-8"))
     if not out.get("ok"):
         raise RuntimeError(out.get("error") or "fetch failed")
-    return out.get("play_url") or out.get("url"), out.get("title") or title or artist, out.get("duration") or 0
+    return out.get("play_url") or out.get("url"), out.get("title") or title, out.get("duration") or 0
 
 _song_proxy_lock = threading.Lock()
 _song_proxy_map = {}
@@ -1770,7 +1166,7 @@ def _song_worker(title, artist):
     try:
         url, real_title, dur = _fetch_song_url(title, artist)
         if not url:
-            _timer_log(f"song fetch returned empty url: {title or artist}")
+            _timer_log(f"song fetch returned empty url: {title}")
             return
         play_url = _register_song_proxy(url)
         # Cloud relay /ops push does not return HTTP 400 "voice busy", so wait
@@ -1786,23 +1182,9 @@ def _song_worker(title, artist):
                 _timer_log(f"song playing (attempt {attempt + 1}): {real_title} by {artist} via {play_url}")
                 return
             time.sleep(0.4)
-        _timer_log(f"song push failed after retries: {title or artist}")
+        _timer_log(f"song push failed after retries: {title}")
     except Exception as e:
-        _timer_log(f"song fetch failed {(title or artist)!r}: {e!r}")
-
-def _start_song_playback(title, artist=""):
-    if not MUSIC_FETCHER_URL:
-        return "点歌功能还没配置好曲库地址。"
-    clean_title = str(title or "").strip().strip("《》")
-    clean_artist = str(artist or "").strip()
-    if not clean_title and not clean_artist:
-        item = _pick_random_from(PRESET_PLAYLIST)
-        clean_title, clean_artist = item["title"], item["artist"]
-    th = threading.Thread(target=_song_worker, args=(clean_title, clean_artist), daemon=True)
-    th.start()
-    if clean_title:
-        return f"好的，给你放{clean_artist + '的' if clean_artist else ''}《{clean_title}》，稍等一下。"
-    return f"好的，给你放一首{clean_artist}的歌，稍等一下。"
+        _timer_log(f"song fetch failed {title!r}: {e!r}")
 
 def try_song_request(user_text):
     """Start a song request if user_text asks for one; return ack text."""
@@ -1812,7 +1194,9 @@ def try_song_request(user_text):
     if not parsed:
         return None
     title, artist = parsed
-    return _start_song_playback(title, artist)
+    th = threading.Thread(target=_song_worker, args=(title, artist), daemon=True)
+    th.start()
+    return f"好的，给你放{artist + '的' if artist else ''}《{title}》，稍等一下。"
 
 def local_clock_reply(user_text):
     """Only direct clock questions. Preserve reminders, time zones and other requests."""
@@ -1864,12 +1248,6 @@ def ask_smart(history, user_text):
                 args = {}
             if name == "ask_miu":
                 return _relay_answer(history, args.get("request") or user_text)
-            elif name == "play_song":
-                ack = _start_song_playback(args.get("title") or "", args.get("artist") or "")
-                return ack, "song"
-            elif name == "manage_alarm":
-                ack = handle_alarm_tool(args)
-                return ack, "timer"
             elif name == "web_search":
                 lane = "web"
                 try:
@@ -2184,14 +1562,6 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
                 for s in split_sentences(reply):
                     emit_sentence(s, miu_lane)
                 return reply, miu_lane
-            elif name == "play_song":
-                ack = _start_song_playback(args.get("title") or "", args.get("artist") or "")
-                emit_sentence(ack, "song")
-                return ack, "song"
-            elif name == "manage_alarm":
-                ack = handle_alarm_tool(args)
-                emit_sentence(ack, "timer")
-                return ack, "timer"
             elif name == "web_search":
                 lane = "web"
                 try:
@@ -2957,53 +2327,16 @@ class H(BaseHTTPRequestHandler):
                     pass
         elif parsed.path.startswith("/timer-audio/"):
             name = os.path.basename(parsed.path)
-            fpath = _resolve_alarm_ringtone() if name == "alarm_ringtone.mp3" else os.path.join(TIMER_DIR, name)
-            if not fpath or not os.path.isfile(fpath):
-                self.send_json(404, {"error": "not found"})
-                return
             try:
-                fsize = os.path.getsize(fpath)
-                start, end = 0, fsize - 1
-                rng = self.headers.get("Range")
-                is_partial = False
-                if rng and rng.startswith("bytes="):
-                    spec = rng[6:].split(",", 1)[0].strip()
-                    if "-" in spec:
-                        s_part, e_part = spec.split("-", 1)
-                        if s_part:
-                            start = max(0, int(s_part))
-                            end = int(e_part) if e_part else (fsize - 1)
-                        elif e_part:
-                            tail_n = int(e_part)
-                            start = max(0, fsize - tail_n)
-                            end = fsize - 1
-                        end = min(end, fsize - 1)
-                        if start <= end < fsize:
-                            is_partial = True
-                length = max(0, end - start + 1)
-                self.send_response(206 if is_partial else 200)
+                with open(os.path.join(TIMER_DIR, name), "rb") as f:
+                    data = f.read()
+                self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Accept-Ranges", "bytes")
-                if is_partial:
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{fsize}")
-                self.send_header("Content-Length", str(length))
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                with open(fpath, "rb") as f:
-                    f.seek(start)
-                    rem = length
-                    while rem > 0:
-                        chunk = f.read(min(65536, rem))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        rem -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+                self.wfile.write(data)
             except OSError:
-                try:
-                    self.send_json(404, {"error": "not found"})
-                except Exception:
-                    pass
+                self.send_json(404, {"error": "not found"})
         else:
             self.send_json(404, {"error": "not found"})
 
@@ -3573,6 +2906,5 @@ class H(BaseHTTPRequestHandler):
                 pass
 
 if __name__ == "__main__":
-    _ensure_alarm_scheduler()
     warmup_backends_async()
     ThreadingHTTPServer((BIND_HOST, PORT), H).serve_forever()
