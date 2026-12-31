@@ -37,6 +37,7 @@ typedef struct {
 
 void wg_tunnel_start(void);
 void wg_tunnel_notify_unreachable(void);
+void wg_tunnel_notify_net_change(void);
 
 gw_route_t wg_tunnel_get_route(void);
 const char *wg_tunnel_get_route_name(void);

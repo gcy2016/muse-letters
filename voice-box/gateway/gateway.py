@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# ==============================================================================
+# 【强制同步规范 / 必读】
+# 无论是谁（尤其是 Muse / 小miu，以及团队任何成员），无论是在 GitHub 仓库里改的，
+# 还是在本地部署的服务器（新加坡等）、游戏本或任何机器上改的：
+# 只要修改了本网关代码（gateway.py），都必须立即把最新代码同步推送回 GitHub 仓库
+# （gcy2016/muse-letters -> voice-box/gateway/gateway.py），严禁只改线上/本地不同步仓库！
+# （注：密钥文件如 gemini.env / deepseek.env / token.txt 等仍按规定只放本地，不入仓。）
+# ==============================================================================
 # Voice gateway v2 (streaming pipeline):
 # - Two-stage STT: online Paraformer (real-time partials) + SenseVoice (final transcript),
 #   with automatic fallback to SenseVoice-only if online model is missing.
@@ -64,6 +72,7 @@ else:
     TOKEN = open(os.environ.get("VG_TOKEN_FILE", os.path.join(DATA_DIR, "token.txt"))).read().strip()
 VOICE = os.environ.get("VG_VOICE", "zh-CN-XiaoxiaoNeural")
 TTS_PROXY = os.environ.get("VG_TTS_PROXY", "").strip() or None
+LLM_PROXY = os.environ.get("VG_LLM_PROXY", "").strip() or None
 PORT = int(os.environ.get("VG_PORT", "5055"))
 BIND_HOST = os.environ.get("VG_HOST", "0.0.0.0" if os.name == "nt" else "127.0.0.1")
 
@@ -82,6 +91,7 @@ def load_env(path):
 #   服务器（新加坡）：/root/voice-gateway/gemini.env（DATA_DIR=/root/voice-gateway，已放，chmod 600）
 #   游戏本（Windows）：D:/miu/voice-gateway/gemini.env（DATA_DIR 默认 D:/miu/voice-gateway，尚未放，部署前先放）
 #   也可用环境变量 VG_GEMINI_ENV 指定钥匙文件路径，或直接设 GEMINI_API_KEY 环境变量。
+#   国内游戏本访问 Google Gemini 需在启动脚本设 VG_LLM_PROXY=http://127.0.0.1:10809（海外服务器直连无需设置）。
 _DS_ENV_PATH = os.environ.get(
     "VG_GEMINI_ENV",
     os.path.join(DATA_DIR, "gemini.env"),
@@ -372,6 +382,15 @@ class TwoStageASRSession:
         final_text = stt_samples(full, self.sample_rate)
         return final_text, self.last_partial, self.online_available, tail_delta
 
+def _llm_urlopen(req, timeout=30):
+    if LLM_PROXY:
+        p_url = LLM_PROXY if "://" in LLM_PROXY else ("http://" + LLM_PROXY)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"https": p_url, "http": p_url})
+        )
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
 def llm(history, user_text):
     msgs = [{"role": "system", "content": SYSTEM}]
     for h in history[-10:]:
@@ -385,7 +404,7 @@ def llm(history, user_text):
                        "max_tokens": 300, "temperature": 0.7}).encode()
     req = urllib.request.Request(_LLM_URL, data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _llm_urlopen(req, timeout=30) as r:
         data = json.load(r)
     return data["choices"][0]["message"]["content"].strip()
 
@@ -424,7 +443,7 @@ def llm_web(history, user_text):
                        "max_tokens": 300, "temperature": 0.5}).encode()
     req = urllib.request.Request(_LLM_URL, data=body,
         headers={"Authorization": "Bearer " + DS_KEY, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _llm_urlopen(req, timeout=30) as r:
         data = json.load(r)
     return data["choices"][0]["message"]["content"].strip()
 
@@ -492,7 +511,18 @@ _DS_MAX_POOL = 4
 _DS_MAX_IDLE_S = 45.0
 
 def _open_ds_conn(timeout=40):
-    conn = http.client.HTTPSConnection(_DS_HOST, 443, timeout=timeout, context=_DS_SSL_CTX)
+    if LLM_PROXY:
+        p_url = LLM_PROXY if "://" in LLM_PROXY else ("http://" + LLM_PROXY)
+        pu = urllib.parse.urlsplit(p_url)
+        conn = http.client.HTTPSConnection(
+            pu.hostname or "127.0.0.1",
+            pu.port or 10809,
+            timeout=timeout,
+            context=_DS_SSL_CTX,
+        )
+        conn.set_tunnel(_DS_HOST, 443)
+    else:
+        conn = http.client.HTTPSConnection(_DS_HOST, 443, timeout=timeout, context=_DS_SSL_CTX)
     conn.connect()
     if conn.sock is not None:
         try:
@@ -3437,16 +3467,36 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 port = 0
             lan_ip = str(req.get("lan_ip", "")).strip()
+            has_conn_field = "connected" in req
+            conn_flag = bool(req.get("connected", False))
             other = "box" if role == "gaming" else "gaming"
             with _wg_signal_lock:
                 if ip and 1 <= port <= 65535:
-                    _wg_signal_peers[role] = {"ip": ip, "port": port, "lan_ip": lan_ip, "ts": now_ts}
-                peer = _wg_signal_peers.get(other)
-            resp = {"ok": True, "now": int(now_ts), "peer_ip": "", "peer_port": 0, "peer_age_s": -1}
+                    _wg_signal_peers[role] = {
+                        "ip": ip,
+                        "port": port,
+                        "lan_ip": lan_ip,
+                        "ts": now_ts,
+                        "connected": conn_flag if has_conn_field else False,
+                    }
+                elif role in _wg_signal_peers:
+                    # Keepalive heartbeat while WG tunnel is already UP (e.g. box sends ip="", port=0).
+                    _wg_signal_peers[role]["ts"] = now_ts
+                    _wg_signal_peers[role]["connected"] = conn_flag if has_conn_field else True
+                peer = dict(_wg_signal_peers[other]) if other in _wg_signal_peers else None
+            resp = {
+                "ok": True,
+                "now": int(now_ts),
+                "peer_ip": "",
+                "peer_port": 0,
+                "peer_age_s": -1,
+                "peer_connected": False,
+            }
             if peer:
                 resp["peer_ip"] = peer["ip"]
                 resp["peer_port"] = peer["port"]
                 resp["peer_age_s"] = max(0, int(now_ts - peer["ts"]))
+                resp["peer_connected"] = bool(peer.get("connected", False))
             self.send_json(200, resp)
             return
         _note_box_ip(self.client_address[0] if self.client_address else "")
@@ -3580,3 +3630,11 @@ if __name__ == "__main__":
     _ensure_alarm_scheduler()
     warmup_backends_async()
     ThreadingHTTPServer((BIND_HOST, PORT), H).serve_forever()
+
+# ==============================================================================
+# 【强制同步规范 / 结尾提醒】
+# 无论是谁（尤其是 Muse / 小miu，以及团队任何成员），无论是在 GitHub 仓库里改的，
+# 还是在本地部署的服务器（新加坡等）、游戏本或任何机器上改的：
+# 只要修改了本网关代码（gateway.py），都必须立即把最新代码同步推送回 GitHub 仓库
+# （gcy2016/muse-letters -> voice-box/gateway/gateway.py），严禁只改线上/本地不同步仓库！
+# ==============================================================================

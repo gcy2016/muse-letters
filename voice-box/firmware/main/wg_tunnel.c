@@ -32,13 +32,14 @@ static const char *TAG = "wg_tunnel";
 
 #define LAN_PROBE_INTERVAL_MS 45000
 #define WG_KEEPALIVE_INTERVAL_MS 30000
-#define BACKUP_RETRY_INTERVAL_MS 90000
-#define WG_PUNCH_WAIT_MS 16000
+#define BACKUP_RETRY_INTERVAL_MS 45000
+#define WG_PUNCH_WAIT_MS 18000
 
 static volatile gw_route_t s_route = GW_ROUTE_LAN;
 static volatile gw_route_mode_t s_mode = GW_MODE_AUTO;
 static volatile bool s_gateway_ok = false;
 static volatile bool s_wg_up = false;
+static volatile bool s_net_changed = false;
 static TaskHandle_t s_task = NULL;
 static int64_t s_last_wol_ms = -GW_WOL_MIN_INTERVAL_MS;
 
@@ -246,10 +247,12 @@ static bool exchange_wg_signal(const char *my_ip, uint16_t my_port,
   char url[240];
   snprintf(url, sizeof(url), "%.*s/wg-signal", (int)blen, base);
 
-  char req_body[160];
+  bool is_punching = (my_ip != NULL && my_ip[0] != '\0' && my_port > 0);
+  char req_body[192];
   snprintf(req_body, sizeof(req_body),
-           "{\"role\":\"box\",\"ip\":\"%s\",\"port\":%u}",
-           my_ip ? my_ip : "", (unsigned)my_port);
+           "{\"role\":\"box\",\"ip\":\"%s\",\"port\":%u,\"connected\":%s}",
+           is_punching ? my_ip : "", (unsigned)(is_punching ? my_port : 0),
+           is_punching ? "false" : "true");
 
   sig_resp_t resp = {0};
   esp_http_client_config_t cfg = {
@@ -326,8 +329,7 @@ static void wg_stop(void) {
   s_wg_up = false;
 }
 
-static bool wg_start_and_punch(const char *my_ip, uint16_t my_port,
-                               const char *peer_ip, uint16_t peer_port) {
+static bool wg_connect_peer(const char *peer_ip, uint16_t peer_port) {
   wg_stop();
 
   strlcpy(s_wg_endpoint_buf, peer_ip, sizeof(s_wg_endpoint_buf));
@@ -357,26 +359,54 @@ static bool wg_start_and_punch(const char *my_ip, uint16_t my_port,
   s_wg_active = true;
   ESP_LOGI(TAG, "WireGuard punching %s:%u from local UDP %d...",
            peer_ip, (unsigned)peer_port, CONFIG_VOICE_WG_LISTEN_PORT);
+  return true;
+}
+
+static bool wg_start_and_punch(const char *my_ip, uint16_t my_port,
+                               const char *peer_ip, uint16_t peer_port) {
+  char cur_ip[48] = {0};
+  strlcpy(cur_ip, peer_ip, sizeof(cur_ip));
+  uint16_t cur_port = peer_port;
+
+  if (!wg_connect_peer(cur_ip, cur_port)) {
+    return false;
+  }
 
   // Wait up to WG_PUNCH_WAIT_MS for handshake + HTTP /health through tunnel.
+  // If gaming laptop refreshes its STUN port mid-punch, immediately retarget!
   int64_t deadline = now_ms() + WG_PUNCH_WAIT_MS;
   int64_t last_sig = now_ms();
+  int retarget_cnt = 0;
   while (now_ms() < deadline) {
     if (esp_wireguardif_peer_is_up(&s_wg_ctx) == ESP_OK) {
       s_wg_up = true;
       ESP_LOGI(TAG, "WireGuard handshake UP with %s:%u! Probing %s/health...",
-               peer_ip, (unsigned)peer_port, CONFIG_VOICE_WG_PEER_GW_URL);
+               cur_ip, (unsigned)cur_port, CONFIG_VOICE_WG_PEER_GW_URL);
       if (probe_health_url(CONFIG_VOICE_WG_PEER_GW_URL, 3500)) {
         ESP_LOGI(TAG, "WireGuard direct gateway READY: %s", CONFIG_VOICE_WG_PEER_GW_URL);
         return true;
       }
     }
-    if (now_ms() - last_sig >= 4000) {
+    if (now_ms() - last_sig >= 3000) {
       last_sig = now_ms();
       char tmp_ip[48] = {0};
       uint16_t tmp_port = 0;
       int tmp_age = -1;
-      exchange_wg_signal(my_ip, my_port, tmp_ip, sizeof(tmp_ip), &tmp_port, &tmp_age);
+      if (exchange_wg_signal(my_ip, my_port, tmp_ip, sizeof(tmp_ip), &tmp_port, &tmp_age) &&
+          tmp_ip[0] != '\0' && tmp_port > 0 && tmp_age >= 0 && tmp_age <= 300 &&
+          (strcmp(tmp_ip, cur_ip) != 0 || tmp_port != cur_port) &&
+          retarget_cnt < 2) {
+        ESP_LOGI(TAG, "peer endpoint refreshed %s:%u -> %s:%u; retargeting punch",
+                 cur_ip, (unsigned)cur_port, tmp_ip, (unsigned)tmp_port);
+        strlcpy(cur_ip, tmp_ip, sizeof(cur_ip));
+        cur_port = tmp_port;
+        retarget_cnt++;
+        if (!wg_connect_peer(cur_ip, cur_port)) {
+          return false;
+        }
+        int64_t ext = now_ms() + 12000;
+        if (ext > deadline) deadline = ext;
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(500));
   }
@@ -485,7 +515,13 @@ static void wg_route_task(void *arg) {
     }
 
     // ---- AUTO mode: 1) LAN -> 2) WireGuard direct punch -> 3) Singapore backup ----
-    if (s_route == GW_ROUTE_WG && s_wg_active) {
+    bool net_changed = s_net_changed;
+    s_net_changed = false;
+    if (net_changed) {
+      ESP_LOGI(TAG, "STA network changed; immediately re-evaluating optimal gateway route");
+    }
+
+    if (!net_changed && s_route == GW_ROUTE_WG && s_wg_active) {
       if (esp_wireguardif_peer_is_up(&s_wg_ctx) == ESP_OK &&
           probe_health_url(CONFIG_VOICE_WG_PEER_GW_URL, 3500)) {
         s_gateway_ok = true;
@@ -539,6 +575,13 @@ void wg_tunnel_notify_unreachable(void) {
   if (s_route == GW_ROUTE_LAN && is_private_url(voice_config_get_primary_url())) {
     maybe_wake_laptop("turn");
   }
+  if (s_task != NULL) {
+    xTaskNotifyGive(s_task);
+  }
+}
+
+void wg_tunnel_notify_net_change(void) {
+  s_net_changed = true;
   if (s_task != NULL) {
     xTaskNotifyGive(s_task);
   }

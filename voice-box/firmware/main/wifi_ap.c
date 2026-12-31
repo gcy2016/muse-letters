@@ -27,6 +27,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "wg_tunnel.h"
 
 static const char *TAG = "wifi";
 
@@ -294,6 +295,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id,
       unlock();
       ESP_LOGI(TAG, "STA joined \"%s\" rssi=%d", s_cur_ssid, ap.rssi);
     }
+    wg_tunnel_notify_net_change();
   }
 }
 
