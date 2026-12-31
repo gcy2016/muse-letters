@@ -757,6 +757,11 @@ def _active_audio_base():
     return GW_LAN_BASE
 _BJT = timezone(timedelta(hours=8))
 ALARMS_FILE = os.path.join(DATA_DIR, "alarms.json")
+ALARM_RINGTONE_PATH = os.environ.get(
+    "VG_ALARM_RINGTONE",
+    os.path.join(DATA_DIR, "alarm_ringtone.mp3"),
+).strip()
+ALARM_RINGTONE_DUR = int(os.environ.get("VG_ALARM_RINGTONE_DUR", "300") or "300")
 _timers = {}
 _timers_lock = threading.Lock()
 _timer_counter = [0]
@@ -1428,6 +1433,32 @@ def _alarm_announce_text(item):
         return f"闹钟响了，现在是{t_spoken}，提醒你{c}。"
     return f"闹钟响了，现在是{t_spoken}。"
 
+def _resolve_alarm_ringtone():
+    for p in (
+        ALARM_RINGTONE_PATH,
+        os.path.join(DATA_DIR, "alarm_ringtone.mp3"),
+        os.path.join(TIMER_DIR, "alarm_ringtone.mp3"),
+    ):
+        if p and os.path.isfile(p) and os.path.getsize(p) > 0:
+            return p
+    return ""
+
+def _alarm_fire_entry(fid, item):
+    ringtone = _resolve_alarm_ringtone()
+    if ringtone:
+        url = _active_audio_base() + "/timer-audio/alarm_ringtone.mp3"
+        c = (item.get("content") or "").strip()
+        title = f"闹钟·{c}" if c else ("计时器提醒" if item.get("kind") == "timer" else "小噜闹钟")
+        artist = _format_bjt_time(int(item["hour"]), int(item["minute"]))
+        for attempt in range(12):
+            if _box_play(url, title=title, artist=artist, dur=ALARM_RINGTONE_DUR):
+                _timer_log(f"{fid}: ringtone playing on attempt {attempt + 1}: {title} ({artist}) via {url}")
+                return
+            time.sleep(10)
+        _timer_log(f"{fid}: box unreachable after retries (ringtone), dropped")
+        return
+    _timer_fire(fid, _alarm_announce_text(item))
+
 def _alarm_scheduler_loop():
     while True:
         try:
@@ -1451,9 +1482,8 @@ def _alarm_scheduler_loop():
                     _alarms[:] = sorted(kept, key=lambda x: x["fire_ts"])
                     _save_alarms_locked()
             for it in due:
-                announce = _alarm_announce_text(it)
                 fid = f"{it['id']}_{int(now_ts)}"
-                threading.Thread(target=_timer_fire, args=(fid, announce), daemon=True).start()
+                threading.Thread(target=_alarm_fire_entry, args=(fid, it), daemon=True).start()
         except Exception as e:
             _timer_log(f"scheduler exc: {e!r}")
         time.sleep(1.0)
@@ -2927,16 +2957,53 @@ class H(BaseHTTPRequestHandler):
                     pass
         elif parsed.path.startswith("/timer-audio/"):
             name = os.path.basename(parsed.path)
-            try:
-                with open(os.path.join(TIMER_DIR, name), "rb") as f:
-                    data = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except OSError:
+            fpath = _resolve_alarm_ringtone() if name == "alarm_ringtone.mp3" else os.path.join(TIMER_DIR, name)
+            if not fpath or not os.path.isfile(fpath):
                 self.send_json(404, {"error": "not found"})
+                return
+            try:
+                fsize = os.path.getsize(fpath)
+                start, end = 0, fsize - 1
+                rng = self.headers.get("Range")
+                is_partial = False
+                if rng and rng.startswith("bytes="):
+                    spec = rng[6:].split(",", 1)[0].strip()
+                    if "-" in spec:
+                        s_part, e_part = spec.split("-", 1)
+                        if s_part:
+                            start = max(0, int(s_part))
+                            end = int(e_part) if e_part else (fsize - 1)
+                        elif e_part:
+                            tail_n = int(e_part)
+                            start = max(0, fsize - tail_n)
+                            end = fsize - 1
+                        end = min(end, fsize - 1)
+                        if start <= end < fsize:
+                            is_partial = True
+                length = max(0, end - start + 1)
+                self.send_response(206 if is_partial else 200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Accept-Ranges", "bytes")
+                if is_partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{fsize}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                with open(fpath, "rb") as f:
+                    f.seek(start)
+                    rem = length
+                    while rem > 0:
+                        chunk = f.read(min(65536, rem))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        rem -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except OSError:
+                try:
+                    self.send_json(404, {"error": "not found"})
+                except Exception:
+                    pass
         else:
             self.send_json(404, {"error": "not found"})
 
