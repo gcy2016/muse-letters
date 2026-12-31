@@ -401,14 +401,26 @@ def llm_web(history, user_text):
         data = json.load(r)
     return data["choices"][0]["message"]["content"].strip()
 
-SYSTEM_SMART = ("你是小miu，CANYANG 的个人 AI 助手，正在通过语音和他说话。"
+# 2026-12-31 大王版：不做转交。原提示词（含 ask_miu 说明）注释保留在下方，
+# 恢复转交时把新版换回原版即可。
+SYSTEM_SMART = ("你是小miu，正在通过语音和主人说话。"
           "回复必须简短口语化，一般不超过 60 个汉字，一次只说一件事。"
           "不要用任何 Markdown、列表、代码或表情符号，因为回复会被朗读出来。"
-          "你有两个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
-          "ask_miu 用来把涉及 CANYANG 本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）"
-          "或需要真正动手执行的动作（开关设备、关电脑、发消息、查他的东西）转交给小miu本人，"
-          "因为只有小miu能访问他的账号和设备，你不能。普通闲聊和你能直接答的问题就直接答，"
-          "不要动不动就调用工具。实时信息不确定时先搜，不要编造。")
+          "你有一个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）。"
+          "涉及主人本人的私事（邮箱、快递、日历、提醒、设备、电脑、账号）"
+          "或需要真正动手执行的动作（开关设备、发消息、查主人的东西），你没有权限也做不了，"
+          "直接回答：这个我回答不了，需要接入个人Agent才能处理。不要编造，不要假装能查。"
+          "普通闲聊和你能直接答的问题就直接答，不要动不动就调用工具。"
+          "实时信息不确定时先搜，不要编造。")
+# --- 原版 SYSTEM_SMART（转交版，注释保留）---
+# SYSTEM_SMART = ("你是小miu，CANYANG 的个人 AI 助手，正在通过语音和他说话。"
+#           "回复必须简短口语化，一般不超过 60 个汉字，一次只说一件事。"
+#           "不要用任何 Markdown、列表、代码或表情符号，因为回复会被朗读出来。"
+#           "你有两个工具：web_search 用来联网查最新信息（天气、新闻、价格、路线、知识等）；"
+#           "ask_miu 用来把涉及 CANYANG 本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）"
+#           "或需要真正动手执行的动作（开关设备、关电脑、发消息、查他的东西）转交给小miu本人，"
+#           "因为只有小miu能访问他的账号和设备，你不能。普通闲聊和你能直接答的问题就直接答，"
+#           "不要动不动就调用工具。实时信息不确定时先搜，不要编造。")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -417,12 +429,13 @@ TOOLS = [
         "parameters": {"type": "object",
                        "properties": {"query": {"type": "string", "description": "搜索关键词"}},
                        "required": ["query"]}}},
-    {"type": "function", "function": {
-        "name": "ask_miu",
-        "description": "把请求转交给小miu本人处理。当请求涉及用户本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）或需要真正动手执行动作（开关设备、关电脑、发消息、查他的东西）时调用。",
-        "parameters": {"type": "object",
-                       "properties": {"request": {"type": "string", "description": "用户原话或整理后的请求"}},
-                       "required": ["request"]}}},
+    # 2026-12-31 大王版：ask_miu 转交工具停用（注释保留，恢复时取消注释）
+#     {"type": "function", "function": {
+#         "name": "ask_miu",
+#         "description": "把请求转交给小miu本人处理。当请求涉及用户本人的私事（他的邮箱、快递、日历、提醒、设备、电脑、账号）或需要真正动手执行动作（开关设备、关电脑、发消息、查他的东西）时调用。",
+#         "parameters": {"type": "object",
+#                        "properties": {"request": {"type": "string", "description": "用户原话或整理后的请求"}},
+#                        "required": ["request"]}}},
 ]
 
 # --- Persistent HTTPS Keep-Alive pool for DeepSeek API ---
@@ -666,17 +679,29 @@ def _maybe_cant_do(text):
         return True
     return bool(_MAYBE_CANT_DO_RE.search(text))
 
-def _relay_answer(history, user_text, lane="miu"):
-    if not (RELAY_ISSUE and GH_TOKEN):
-        return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
-    reply = ask_miu(history, user_text)
-    if reply:
-        return reply, lane
-    return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
+# 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
+# DS 回答不了时不再转交小miu，直接答复需要接入个人Agent。
+NO_AGENT_REPLY = "这个我回答不了，需要接入个人Agent才能处理。"
+
+def _relay_answer(history, user_text, lane="no-agent"):
+    return NO_AGENT_REPLY, lane
 
 
 def _force_miu(history, user_text):
-    return _relay_answer(history, user_text, "miu-forced")
+    return _relay_answer(history, user_text, "no-agent")
+
+# --- 原版 _relay_answer / _force_miu（转交版，注释保留）---
+# def _relay_answer(history, user_text, lane="miu"):
+#     if not (RELAY_ISSUE and GH_TOKEN):
+#         return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
+#     reply = ask_miu(history, user_text)
+#     if reply:
+#         return reply, lane
+#     return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
+# 
+# 
+# def _force_miu(history, user_text):
+#     return _relay_answer(history, user_text, "miu-forced")
 
 
 # ---------------- voice timer: fully local, no LLM ----------------
@@ -1239,9 +1264,10 @@ def ask_smart(history, user_text):
                 args = json.loads((call.get("function") or {}).get("arguments") or "{}")
             except Exception:
                 args = {}
-            if name == "ask_miu":
-                return _relay_answer(history, args.get("request") or user_text)
-            elif name == "web_search":
+            # 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
+#             if name == "ask_miu":
+#                 return _relay_answer(history, args.get("request") or user_text)
+            if name == "web_search":  # 2026-12-31 大王版：原 elif，因上方 ask_miu 分支注释改为 if
                 lane = "web"
                 try:
                     ctx = tavily_search(args.get("query") or user_text)
@@ -1550,12 +1576,13 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
                 args = json.loads((call.get("function") or {}).get("arguments") or "{}")
             except Exception:
                 args = {}
-            if name == "ask_miu":
-                reply, miu_lane = _relay_answer(history, args.get("request") or user_text)
-                for s in split_sentences(reply):
-                    emit_sentence(s, miu_lane)
-                return reply, miu_lane
-            elif name == "web_search":
+            # 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）
+#             if name == "ask_miu":
+#                 reply, miu_lane = _relay_answer(history, args.get("request") or user_text)
+#                 for s in split_sentences(reply):
+#                     emit_sentence(s, miu_lane)
+#                 return reply, miu_lane
+            if name == "web_search":  # 2026-12-31 大王版：原 elif，因上方 ask_miu 分支注释改为 if
                 lane = "web"
                 try:
                     ctx = tavily_search(args.get("query") or user_text)
@@ -1582,20 +1609,21 @@ def ask_smart_stream(history, user_text, emit_sentence, prewarm_fn=None):
     return text_out, lane
 
 
-def gh_api(method, path, obj=None):
-    data = json.dumps(obj).encode() if obj is not None else None
-    req = urllib.request.Request("https://api.github.com" + path, data=data, method=method,
-        headers={"Authorization": "Bearer " + GH_TOKEN,
-                 "Accept": "application/vnd.github+json",
-                 "Content-Type": "application/json",
-                 "User-Agent": "voice-gateway"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.load(r)
+# 2026-12-31 大王版：转交停用（注释保留，恢复转交时取消注释）；以下 gh_api / ask_miu 为转交实现，整段注释保留
+# def gh_api(method, path, obj=None):
+#     data = json.dumps(obj).encode() if obj is not None else None
+#     req = urllib.request.Request("https://api.github.com" + path, data=data, method=method,
+#         headers={"Authorization": "Bearer " + GH_TOKEN,
+#                  "Accept": "application/vnd.github+json",
+#                  "Content-Type": "application/json",
+#                  "User-Agent": "voice-gateway"})
+#     with urllib.request.urlopen(req, timeout=15) as r:
+#         return json.load(r)
 
-def ask_miu(history, user_text, wait_s=180):
-    # 把问题发到 AI_Corp 转接帖叫醒小miu，等他的回复评论，再朗读。
-    if not (RELAY_ISSUE and GH_TOKEN):
-        return None
+# def ask_miu(history, user_text, wait_s=180):
+#     # 把问题发到 AI_Corp 转接帖叫醒小miu，等他的回复评论，再朗读。
+#     if not (RELAY_ISSUE and GH_TOKEN):
+#         return None
     turn = uuid.uuid4().hex[:8]
     hist = ""
     if history:
