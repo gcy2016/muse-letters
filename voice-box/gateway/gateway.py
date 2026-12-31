@@ -684,8 +684,8 @@ def ds_chat_stream(msgs, tools=None, on_delta=None):
 
 
 CANT_DO_MARKERS = ("办不了", "做不到", "帮不了", "不能帮", "没有权限",
-                   "无法访问", "没办法", "转给小miu", "转交小miu", "要不要转",
-                   "只有小miu", "小miu才能", "我不能直接", "我这边没法")
+                   "无法访问", "没办法", "转给lulu", "转交lulu", "要不要转",
+                   "只有lulu", "lulu才能", "我不能直接", "我这边没法")
 
 _MAYBE_CANT_DO_HINTS = CANT_DO_MARKERS + (
     "抱歉", "不好意思", "对不起", "很遗憾", "恐怕", "爱莫能助", "无能为力",
@@ -693,7 +693,7 @@ _MAYBE_CANT_DO_HINTS = CANT_DO_MARKERS + (
     "我查不到", "我查不了", "我看不到", "我看不见", "我进不去", "我打不开",
     "我操作不了", "我控制不了", "我关不了", "我开不了", "我发不了",
     "我改不了", "我删不了", "我拿不到", "我访问不了", "我处理不了",
-    "没权限", "无权访问", "小miu", "转交", "转给",
+    "没权限", "无权访问", "lulu", "转交", "转给",
 )
 
 _MAYBE_CANT_DO_RE = re.compile(
@@ -721,11 +721,11 @@ def _maybe_cant_do(text):
 
 def _relay_answer(history, user_text, lane="miu"):
     if not (RELAY_ISSUE and GH_TOKEN):
-        return "小miu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
+        return "lulu的转接还没配置好，这次没有发出去。", "miu-unconfigured"
     reply = ask_miu(history, user_text)
     if reply:
         return reply, lane
-    return "我已经转给小miu了，暂时还没收到回复。", "miu-timeout"
+    return "我已经转给lulu了，暂时还没收到回复。", "miu-timeout"
 
 
 def _force_miu(history, user_text):
