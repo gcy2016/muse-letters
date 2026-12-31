@@ -6,7 +6,7 @@
 #   legacy whole-pack JSON preserved when stream is omitted.
 # - Preserves /turn, /stt, /ask semantics, X-Voice-Token auth, 3 lanes (chat/web/miu),
 #   CANT_DO_MARKERS forced miu handoff (miu-forced), and ask_smart exception -> miu-exc -> llm fallback.
-import sys, os, io, json, re, base64, subprocess, tempfile, threading, time, uuid, wave, queue, asyncio
+import sys, os, io, json, re, base64, struct, subprocess, tempfile, threading, time, uuid, wave, queue, asyncio
 import ssl, socket, http.client
 import urllib.parse, urllib.request, urllib.error
 import concurrent.futures
@@ -688,6 +688,10 @@ _last_box_ip = ["192.168.31.45"]
 GW_LAN_BASE = os.environ.get("VG_LAN_BASE", "http://192.168.31.32:5055").rstrip("/")
 GW_WG_BASE = os.environ.get("VG_WG_BASE", "http://10.99.0.1:5055").rstrip("/")
 GW_PUBLIC_BASE = os.environ.get("VG_PUBLIC_BASE", "").rstrip("/")
+RELAY_OPS_URL = os.environ.get("VG_RELAY_OPS_URL", "").strip()
+RELAY_OPS_TOKEN = os.environ.get("VG_RELAY_OPS_TOKEN", "").strip()
+RELAY_CONFIG_PATH = os.environ.get("VG_RELAY_CONFIG", "").strip()
+RELAY_BOX_ID = os.environ.get("VG_RELAY_BOX_ID", "").strip()
 _wg_signal_lock = threading.Lock()
 _wg_signal_peers = {}
 
@@ -782,6 +786,169 @@ def _encode_media_url(url):
     path = urllib.parse.quote(p.path, safe="/:@!$&'()*+,;=%")
     return urllib.parse.urlunsplit((p.scheme, p.netloc, path, p.query, p.fragment))
 
+def _relay_ops_token():
+    if RELAY_OPS_TOKEN:
+        return RELAY_OPS_TOKEN
+    if RELAY_CONFIG_PATH and os.path.exists(RELAY_CONFIG_PATH):
+        try:
+            cfg = json.load(open(RELAY_CONFIG_PATH, encoding="utf-8"))
+            return str(cfg.get("admin_token", "")).strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _ws_read_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("ws eof")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ws_recv_text(sock):
+    while True:
+        hdr = _ws_read_exact(sock, 2)
+        op = hdr[0] & 0x0F
+        masked = (hdr[1] & 0x80) != 0
+        length = hdr[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", _ws_read_exact(sock, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", _ws_read_exact(sock, 8))[0]
+        mask = _ws_read_exact(sock, 4) if masked else b""
+        payload = _ws_read_exact(sock, length) if length else b""
+        if masked:
+            payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        if op == 1:
+            return payload.decode("utf-8", errors="replace")
+        if op == 8:
+            return None
+        if op == 9:
+            _ws_send_frame(sock, 10, payload)
+
+
+def _ws_send_frame(sock, opcode, payload):
+    mask = os.urandom(4)
+    n = len(payload)
+    out = bytearray([0x80 | (opcode & 0x0F)])
+    if n < 126:
+        out.append(0x80 | n)
+    elif n < 65536:
+        out.append(0x80 | 126)
+        out.extend(struct.pack("!H", n))
+    else:
+        out.append(0x80 | 127)
+        out.extend(struct.pack("!Q", n))
+    out.extend(mask)
+    out.extend(b ^ mask[i & 3] for i, b in enumerate(payload))
+    sock.sendall(bytes(out))
+
+
+def _box_play_via_relay(safe_url, title="", artist="", dur=0):
+    """Push a play command to the online box via the cloud relay /ops WebSocket."""
+    tok = _relay_ops_token()
+    if not (RELAY_OPS_URL and tok):
+        return False
+    parsed = urllib.parse.urlsplit(RELAY_OPS_URL)
+    use_ssl = parsed.scheme in ("wss", "https")
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if use_ssl else 80)
+    path = parsed.path or "/ops"
+    if parsed.query:
+        path += "?" + parsed.query
+    raw = socket.create_connection((host, port), timeout=8)
+    sock = raw
+    try:
+        if use_ssl:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            sock = ctx.wrap_socket(raw, server_hostname=host)
+        sock.settimeout(8)
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"Authorization: Bearer {tok}\r\n\r\n"
+        ).encode("ascii")
+        sock.sendall(req)
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise EOFError("ws handshake eof")
+            resp += chunk
+        status_line = resp.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        if " 101 " not in status_line:
+            _timer_log(f"relay /ops handshake failed: {status_line}")
+            return False
+
+        snap_raw = _ws_recv_text(sock)
+        if not snap_raw:
+            _timer_log("relay /ops closed before snapshot")
+            return False
+        snap = json.loads(snap_raw)
+        boxes = snap.get("boxes") or {}
+        def _is_online(rec):
+            return isinstance(rec, dict) and bool(rec.get("connected") or rec.get("online"))
+
+        target = RELAY_BOX_ID
+        if target:
+            rec = boxes.get(target)
+            if not _is_online(rec):
+                _timer_log(f"relay /ops target box offline: {target}")
+                return False
+        else:
+            for bid, rec in boxes.items():
+                if _is_online(rec) and "voice" in str(rec.get("fw", "")).lower():
+                    target = bid
+                    break
+            if not target:
+                for bid, rec in boxes.items():
+                    if _is_online(rec):
+                        target = bid
+                        break
+            if not target:
+                _timer_log("relay /ops no online voice box found")
+                return False
+
+        cmd = {
+            "cmd": "play",
+            "box": target,
+            "id": "gw-" + uuid.uuid4().hex[:8],
+            "url": safe_url,
+        }
+        if title:
+            cmd["title"] = title
+        if artist:
+            cmd["artist"] = artist
+        if dur and int(dur) > 0:
+            cmd["dur"] = int(dur)
+        _ws_send_frame(sock, 1, json.dumps(cmd, ensure_ascii=False).encode("utf-8"))
+        time.sleep(0.15)
+        try:
+            _ws_send_frame(sock, 8, b"")
+        except Exception:
+            pass
+        _timer_log(f"relay /ops pushed play to {target}: {safe_url}")
+        return True
+    except Exception as e:
+        _timer_log(f"relay /ops play error: {e!r}")
+        return False
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
 def _box_play(url, title="", artist="", dur=0):
     safe_url = _encode_media_url(url)
     clean_title = str(title or "").strip()
@@ -792,6 +959,13 @@ def _box_play(url, title="", artist="", dur=0):
         head, _, tail = clean_title.partition(" - ")
         if head.strip() and tail.strip():
             clean_artist, clean_title = head.strip(), tail.strip()
+
+    # On a public cloud backup gateway (VG_PUBLIC_BASE set), the box sits
+    # behind NAT and cannot be reached via LAN IP; push via local cloud relay
+    # /ops WebSocket directly.
+    if GW_PUBLIC_BASE and RELAY_OPS_URL and _relay_ops_token():
+        if _box_play_via_relay(safe_url, title=clean_title, artist=clean_artist, dur=dur):
+            return True
 
     # Keep total request URI well under ESP32 CONFIG_HTTPD_MAX_URI_LEN (256 B)
     def _build_qs(t_str, a_str):
@@ -837,6 +1011,9 @@ def _box_play(url, title="", artist="", dur=0):
                 return False
         except Exception as e:
             last_err = f"{base} {e!r}"
+    if (not GW_PUBLIC_BASE) and RELAY_OPS_URL and _relay_ops_token():
+        if _box_play_via_relay(safe_url, title=clean_title, artist=clean_artist, dur=dur):
+            return True
     _timer_log(f"box /play failed: {last_err}")
     return False
 
@@ -978,12 +1155,19 @@ def _register_song_proxy(upstream_url):
     return f"{_active_audio_base()}/song-audio/{sid}"
 
 def _song_worker(title, artist):
+    t_start = time.time()
     try:
         url, real_title, dur = _fetch_song_url(title, artist)
         if not url:
             _timer_log(f"song fetch returned empty url: {title}")
             return
         play_url = _register_song_proxy(url)
+        # Cloud relay /ops push does not return HTTP 400 "voice busy", so wait
+        # briefly for the box to finish speaking its TTS ack before pushing.
+        if GW_PUBLIC_BASE and RELAY_OPS_URL and _relay_ops_token():
+            wait_s = 3.2 - (time.time() - t_start)
+            if wait_s > 0:
+                time.sleep(wait_s)
         # Box returns HTTP 400 "voice busy" while still speaking the TTS ack;
         # retry rapidly so playback latches right as the ack finishes.
         for attempt in range(35):

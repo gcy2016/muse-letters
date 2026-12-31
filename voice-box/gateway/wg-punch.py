@@ -154,27 +154,35 @@ def main():
 
     pub_ip, pub_port = discover_and_ensure_tunnel(tunnel, conf_path, listen_port)
     last_ip_check = time.time()
+    last_stun_refresh = time.time()
     last_peer_ep = ""
+    peer_set_time = 0.0
 
     while True:
         try:
+            now = time.time()
             if not wg_service_running(tunnel):
                 log("WireGuard tunnel down; re-discovering STUN and restarting...")
                 pub_ip, pub_port = discover_and_ensure_tunnel(tunnel, conf_path, listen_port)
+                last_stun_refresh = time.time()
                 last_peer_ep = ""
+                peer_set_time = 0.0
 
             # Periodically check if WAN IP changed (using ephemeral port so tunnel stays uninterrupted)
-            now = time.time()
             if not pub_ip or (now - last_ip_check >= 60):
                 last_ip_check = now
                 chk_ip, _ = stun_query(0)
                 if chk_ip and pub_ip and chk_ip != pub_ip:
                     log(f"WAN IP changed {pub_ip} -> {chk_ip}; refreshing STUN on {listen_port}")
                     pub_ip, pub_port = discover_and_ensure_tunnel(tunnel, conf_path, listen_port)
+                    last_stun_refresh = time.time()
                     last_peer_ep = ""
+                    peer_set_time = 0.0
                 elif not pub_ip and chk_ip:
                     pub_ip, pub_port = discover_and_ensure_tunnel(tunnel, conf_path, listen_port)
+                    last_stun_refresh = time.time()
                     last_peer_ep = ""
+                    peer_set_time = 0.0
 
             if pub_ip and pub_port:
                 resp = post_signal(signal_url, token, {
@@ -190,6 +198,42 @@ def main():
                     ep = f"{peer_ip}:{peer_port}"
                     cur_ep = wg_current_endpoint(tunnel, box_pubkey)
                     hs_age = wg_latest_handshake_age(tunnel)
+
+                    # CGNAT UDP port mappings expire after idle periods even when
+                    # the WAN IP stays the same. If an active box is trying to
+                    # punch in and we have no recent handshake, refresh our exact
+                    # STUN port on listen_port (rate-limited to once per 75s) so
+                    # both peers punch with fresh NAT mappings.
+                    need_refresh = (
+                        hs_age > 90
+                        and peer_age <= 120
+                        and (now - last_stun_refresh) >= 75
+                        and (ep != last_peer_ep or (peer_set_time > 0 and (now - peer_set_time) >= 15))
+                    )
+                    if need_refresh:
+                        log(
+                            f"Active box {ep} (age={peer_age}s) with no handshake "
+                            f"(hs_age={hs_age}s, stun_age={int(now - last_stun_refresh)}s); "
+                            f"refreshing STUN on UDP {listen_port}"
+                        )
+                        new_ip, new_port = discover_and_ensure_tunnel(tunnel, conf_path, listen_port)
+                        last_stun_refresh = time.time()
+                        if new_ip and new_port:
+                            pub_ip, pub_port = new_ip, new_port
+                            try:
+                                resp2 = post_signal(signal_url, token, {
+                                    "role": "gaming",
+                                    "ip": pub_ip,
+                                    "port": pub_port,
+                                })
+                                if resp2.get("peer_ip") and int(resp2.get("peer_port", 0) or 0) > 0:
+                                    ep = f"{resp2['peer_ip']}:{int(resp2['peer_port'])}"
+                                    peer_age = int(resp2.get("peer_age_s", peer_age))
+                            except Exception as e2:
+                                log(f"post_signal after STUN refresh failed: {e2}")
+                        last_peer_ep = ""
+                        cur_ep = wg_current_endpoint(tunnel, box_pubkey)
+
                     if ep != last_peer_ep or (cur_ep != ep and hs_age > 90):
                         rc, _, err = run_cmd([
                             WG_EXE, "set", tunnel,
@@ -199,6 +243,7 @@ def main():
                         ])
                         if rc == 0:
                             last_peer_ep = ep
+                            peer_set_time = time.time()
                             log(f"Updated box peer endpoint -> {ep} (age={peer_age}s, hs_age={hs_age}s)")
                         else:
                             log(f"wg set failed: {err}")
