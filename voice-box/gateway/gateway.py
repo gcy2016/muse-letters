@@ -76,33 +76,25 @@ def load_env(path):
             d[k.strip()] = v.strip().strip('"').strip("'")
     return d
 
-# 2026-12-31 大王版：大脑由 DeepSeek 换智谱免费 GLM-4.7-Flash。
-# 钥匙放 DATA_DIR/zhipu.env（ZHIPU_API_KEY=...），变量名沿用 DS_KEY 免改调用处。
-# 模型 glm-4.7-flash（原 deepseek-chat），地址 open.bigmodel.cn/api/paas/v4（原 api.deepseek.com）。
-# 原 DeepSeek 钥匙读取注释保留在下方，换回时取消注释并注释智谱段。
+# 2026-12-31 大王版：大脑换回 DeepSeek（智谱免费 GLM-4.7-Flash 并发太低、频繁 429 误转交）。
+# 智谱段注释保留在下方，换回时取消注释并注释 DeepSeek 段；钥匙 DATA_DIR/zhipu.env 还在。
 _DS_ENV_PATH = os.environ.get(
-    "VG_ZHIPU_ENV",
-    os.path.join(DATA_DIR, "zhipu.env"),
+    "VG_DEEPSEEK_ENV",
+    os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
 )
-DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
-_LLM_HOST = "open.bigmodel.cn"  # 2026-12-31 大王版：原 api.deepseek.com
-_LLM_PATH = "/api/paas/v4/chat/completions"
-_LLM_MODEL = "glm-4.7-flash"
-# 备份机若未配置 zhipu.env 但显式配置了 VG_DEEPSEEK_ENV，则自动回退 DeepSeek
-if not DS_KEY:
-    _FALLBACK_DS_ENV = os.environ.get("VG_DEEPSEEK_ENV", "").strip()
-    if _FALLBACK_DS_ENV and os.path.exists(_FALLBACK_DS_ENV):
-        DS_KEY = load_env(_FALLBACK_DS_ENV).get("DEEPSEEK_API_KEY", "")
-        if DS_KEY:
-            _LLM_HOST = "api.deepseek.com"
-            _LLM_PATH = "/chat/completions"
-            _LLM_MODEL = "deepseek-chat"
+DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+_LLM_HOST = "api.deepseek.com"
+_LLM_PATH = "/chat/completions"
+_LLM_MODEL = "deepseek-chat"
 _LLM_URL = f"https://{_LLM_HOST}{_LLM_PATH}"
 # _DS_ENV_PATH = os.environ.get(
-#     "VG_DEEPSEEK_ENV",
-#     os.path.join(DATA_DIR, "deepseek.env") if os.path.exists(os.path.join(DATA_DIR, "deepseek.env")) else "/home/ds/.dsh/deepseek.env",
+#     "VG_ZHIPU_ENV",
+#     os.path.join(DATA_DIR, "zhipu.env"),
 # )
-# DS_KEY = load_env(_DS_ENV_PATH).get("DEEPSEEK_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("DEEPSEEK_API_KEY", "")
+# DS_KEY = load_env(_DS_ENV_PATH).get("ZHIPU_API_KEY", "") if os.path.exists(_DS_ENV_PATH) else os.environ.get("ZHIPU_API_KEY", "")
+# _LLM_HOST = "open.bigmodel.cn"
+# _LLM_PATH = "/api/paas/v4/chat/completions"
+# _LLM_MODEL = "glm-4.7-flash"
 
 RELAY_REPO = "xy123646/voice-relay"  # 2026-12-31 大王版：转交 lulu（原 gcy2016/AI_Corp 转交小miu）
 try:
